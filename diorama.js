@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/OrbitControls.js";
 import { makeTrees } from "./trees.js";
+import { KTX2Loader } from "./vendor/ktx2/KTX2Loader.js";   // 브이월드 3D 모델 벽면 사진 (Basis KTX2)
 
 const SITE = new URLSearchParams(location.search).get("p") || "pmx4leh55";
 const BASE = `./${SITE}/`;
@@ -515,7 +516,7 @@ const bldgMesh = (() => {
     quad([c[0][0], y + h, c[0][1], 0, 0, 0, 2], [c[3][0], y + h, c[3][1], 0, 0, 0, 2], [c[2][0], y + h, c[2][1], 0, 0, 0, 2], [c[1][0], y + h, c[1][1], 0, 0, 0, 2]);
   };
   for (let bi = 0; bi < BLDG.length; bi++) {
-    const b = BLDG[bi], r = b.r, n = r.length / 2; if (n < 3) continue;
+    const b = BLDG[bi], r = b.r, n = r.length / 2; if (n < 3 || (b.vw && meta.vw3d)) continue;   // 브이월드 사진 모델이 있는 건물은 상자를 그리지 않음
     const pts = []; for (let k = 0; k < n; k++) pts.push(new THREE.Vector2(r[k * 2], r[k * 2 + 1]));
     if (THREE.ShapeUtils.isClockWise(pts)) pts.reverse();
     const area = Math.abs(THREE.ShapeUtils.area(pts)), kind = kindOf(b, area), f0 = P.length / 9;
@@ -641,6 +642,34 @@ const bldgMesh = (() => {
   };
   const m = new THREE.Mesh(g, mat);
   m.castShadow = m.receiveShadow = true; m.userData = { name: "건물", kind: "건물", fb: Uint32Array.from(fb) }; m.name = "건물"; scene.add(m);
+  return m;
+})();
+
+// ───────────────────────── 브이월드 3D 건물·교량 (LoD4, 벽면·지붕 사진). tools/diorama_vw3d_okj.py
+const vwMesh = await (async () => {
+  if (!meta.vw3d) return null;
+  let J, buf;
+  try { [J, buf] = await Promise.all([fetch(BASE + "vw3d.json" + VQ).then(r => r.json()), getBuf("vw3d.bin")]); } catch { return null; }
+  const pos = new Float32Array(buf, 0, J.nv * 3), uv = new Float32Array(buf, J.nv * 12, J.nv * 2), src = new Uint32Array(buf, J.nv * 20, J.ni);
+  const ind = new Uint32Array(J.ni), mats = [], tl = new THREE.TextureLoader(), g = new THREE.BufferGeometry();
+  const kl = new KTX2Loader().setTranscoderPath("./vendor/ktx2/").detectSupport(renderer);
+  const plain = new THREE.MeshStandardMaterial({ color: srgb(0.78, 0.77, 0.74), roughness: 0.9, side: THREE.DoubleSide });
+  for (const sg of J.segs) {
+    for (let k = 0; k < sg.ni; k++) ind[sg.i0 + k] = src[sg.i0 + k] + sg.v0;
+    let mi = 0;
+    if (sg.t) {
+      const mm = new THREE.MeshStandardMaterial({ color: srgb(0.78, 0.77, 0.74), roughness: 0.9, side: THREE.DoubleSide });
+      if (sg.t.endsWith(".ktx2")) kl.load(BASE + sg.t + VQ, tx => { tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 4; mm.map = tx; mm.color.set(0xffffff); mm.needsUpdate = true; });
+      else { const tx = tl.load(BASE + sg.t + VQ); tx.colorSpace = THREE.SRGBColorSpace; tx.flipY = false; mm.map = tx; mm.color.set(0xffffff); }
+      mats.push(mm); mi = mats.length;
+    }
+    g.addGroup(sg.i0, sg.ni, mi);
+  }
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  g.setIndex(new THREE.BufferAttribute(ind, 1)); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, [plain, ...mats]);
+  m.castShadow = m.receiveShadow = true; m.name = "브이월드 건물·교량"; m.userData = { name: "브이월드 3D 모델", kind: "건물", segs: J.segs };
+  scene.add(m);
   return m;
 })();
 
@@ -957,6 +986,7 @@ function setUnder(on) {
   // 지하 보기 중에는 나무를 숨기고 라이닝을 밝은 색으로 (나무가 지형 위를 덮어 라이닝이 안 보였음)
   for (const m of TREES.meshes) m.visible = S.tree && !on;
   if (roadMesh) roadMesh.visible = !on;
+  if (vwMesh) for (const mm of vwMesh.material) { mm.transparent = on; mm.opacity = on ? 0.22 : 1; mm.depthWrite = !on; mm.needsUpdate = true; }
   if (bldgMesh) { const bm = bldgMesh.material; bm.transparent = on; bm.opacity = on ? 0.22 : 1; bm.depthWrite = !on; bm.needsUpdate = true; }
   for (const m of structMeshes) if (m.userData.kind === "터널") { m.material.emissive.copy(on ? srgb(0.35, 0.30, 0.18) : srgb(0, 0, 0)); m.renderOrder = on ? 2 : 0;
     m.material.transparent = on; m.material.opacity = on ? 0.45 : 1; m.material.depthWrite = !on; m.material.needsUpdate = true; }
@@ -1002,7 +1032,7 @@ function pick(e) {
   const r = canvas.getBoundingClientRect();
   mouse.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(mouse, camera);
-  const objs = [...(S.plan ? structMeshes.filter(m => S.under || m.userData.kind !== "터널") : []), ...(S.under ? [] : [terrain, ...(bldgMesh ? [bldgMesh] : []), ...(roadMesh ? [roadMesh] : [])])];
+  const objs = [...(S.plan ? structMeshes.filter(m => S.under || m.userData.kind !== "터널") : []), ...(S.under ? [] : [terrain, ...(bldgMesh ? [bldgMesh] : []), ...(roadMesh ? [roadMesh] : []), ...(vwMesh ? [vwMesh] : [])])];
   return ray.intersectObjects(objs, false)[0];
 }
 canvas.addEventListener("click", e => {
@@ -1014,6 +1044,7 @@ canvas.addEventListener("click", e => {
   const el = p.y + meta.Y0;
   let h = "";
   if (hit.object === terrain) h = `<b>${meta.planSame ? "지형 (SRTM 30 m)" : S.plan ? "계획 지형" : "드론 점군 지형"}</b><br>EL ${fmt(el, 2)} m`;
+  else if (hit.object === vwMesh) { const sg = vwMesh.userData.segs.find(q => hit.face.a >= q.v0 && hit.face.a < q.v0 + q.nv); h = `<b>${sg ? sg.k : "건물"}</b> <span style="color:#5f5a52">브이월드 3D 모델</span><br>EL ${fmt(hit.point.y + meta.Y0, 1)} m`; }
   else if (hit.object === roadMesh) { const r = ROADS[roadMesh.userData.fr[hit.faceIndex]]; h = `<b>${r.nm || "도로"}</b> <span style="color:#5f5a52">OSM</span><br>차도 폭 약 ${fmt(r.w, 1)} m · ${r.ln}차로${r.ow ? " · 일방" : ""}${r.sw ? ` · 보도 ${fmt(r.sw, 1)} m` : ""}`; }
   else if (hit.object === bldgMesh) { const b = BLDG[bldgMesh.userData.fb[hit.faceIndex]]; h = `<b>${b.n || "건물"}</b> <span style="color:#5f5a52">${b.u || ""}</span><br>높이 ${fmt(b.h, 1)} m${b.f ? ` · 지상 ${b.f}층` : ""}<br>지붕 EL ${fmt(b.b + 0.3 + b.h + meta.Y0, 1)} m`; }
   else h = `<b>${hit.object.userData.name}</b> <span style="color:#5f5a52">${KIND_TXT[hit.object.userData.kind] || hit.object.userData.kind || ""}</span><br>EL ${fmt(el, 2)} m (BIM 가표고 −100 m 적용)`;
@@ -1041,6 +1072,7 @@ function infoHtml() {
     <tr><td>건물</td><td>${fmt(meta.bldg || 0, 0)}동. ${meta.src.bldg}. 바닥은 둘레 지형 가장 낮은 곳</td></tr>
     <tr><td>나무</td><td>${fmt(meta.trees, 0)}그루. ${meta.src.trees}</td></tr>
     ${meta.water ? `<tr><td>물</td><td>${meta.water.src}, ${fmt(meta.water.m2, 0)} m². 실제 물길·수위와 다를 수 있음</td></tr>` : ""}
+    ${meta.vw3d ? `<tr><td>3D 모델</td><td>${meta.src.vw3d}. 삼각형 ${fmt(meta.vw3d.tri, 0)}개, 사진 ${fmt(meta.vw3d.img, 0)}장. 모델이 없는 건물 ${fmt((meta.bldg || 0) - meta.vw3d.bldgVw, 0)}동은 건축물정보 바닥 모양으로 그림</td></tr>` : ""}
     ${meta.roads ? `<tr><td>도로</td><td>${fmt(meta.roads.km, 1)} km. ${meta.src.roads}</td></tr>` : ""}
     <tr><td>구조물</td><td>${meta.src.bim.join(", ")}. Revit 모델을 0.2~0.3 m 격자로 줄임. 가시설(흙막이·버팀보)은 공사 중 임시라 뺌</td></tr>
     <tr><td>터널 라이닝</td><td>${meta.lining.src}. 선형·계획고를 따라 3 m 간격으로 이어 그리고 바닥·통로를 붙임</td></tr>
