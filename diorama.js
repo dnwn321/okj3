@@ -890,37 +890,163 @@ const LAND = await (async () => {
 })();
 
 // ───────────────────────── 차 (tools/diorama_roadphoto_okj.py 가 노면 사진에서 찾은 자리·방향·색, 사진에서는 지움)
-//   길이로 승용차(~5.2 m)·승합·SUV(~6.5 m)·트럭·버스로 나눈 단순 모형. 지붕은 사진 색, 옆 유리창은 어둡게
+//   형상: 승용·SUV·트럭·버스 옆모습을 둥근 모서리로 뽑아냄 + 유리창·바퀴·전조등·미등 (밤에 켜짐)
+//   차선: 도로 폭·차로 수로 차로 중심을 정하고(그린 차선과 같은 규칙), 찾은 차를 진행 방향 쪽 가장 가까운 차로에 붙임
+//   주행: 길이 120 m 넘는 폭 6 m 이상 도로의 차로 위 차는 그 차로를 따라 달림 (도로 등급별 속도, 같은 차로는 같은 속도라 겹치지 않음)
+//         가장자리(연석 0.8 m 안)·골목 차는 주차로 보고 세워 둠. 도로 끝에 닿으면 작아지며 사라졌다가 시작점에서 다시 나옴
 const CARS3D = await (async () => {
-  if (!meta.cars) return null;
+  if (!meta.cars || !ROADS.length) return null;
   const C = await fetch(BASE + "cars.json" + VQ).then(r => r.json()).catch(() => null); if (!C || !C.length) return null;
-  const box = (x0, x1, y0, y1, z0, z1, side, top) => {   // 길이 x(-0.5~0.5), 높이 y(0~1), 폭 z(-0.5~0.5). 옆면 밝기 side, 윗면 top
-    const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0); g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-    const col = []; const n = g.attributes.normal.array; for (let i = 0; i < n.length; i += 3) { const c = n[i + 1] > 0.5 ? top : side; col.push(c, c, c); }
-    g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3)); return g;
+  // ── 형상
+  const extr = (pts, depth, bev, sm) => {
+    for (let k = 0; k < (sm || 0); k++) { const R = []; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; R.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25], [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]); } pts = R; }   // 모서리 둥글게
+    const sh = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
+    const g = new THREE.ExtrudeGeometry(sh, bev ? { depth, bevelEnabled: true, bevelThickness: bev, bevelSize: bev * 0.7, bevelSegments: 3, steps: 1, curveSegments: 4 } : { depth, bevelEnabled: false });
+    g.translate(0, 0, -depth / 2); return g;
   };
-  const merge = gs => { const P = [], N = [], Cc = []; for (const g of gs) { const ng = g.toNonIndexed(); P.push(...ng.attributes.position.array); N.push(...ng.attributes.normal.array); Cc.push(...ng.attributes.color.array); } const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(N, 3)); g.setAttribute("color", new THREE.Float32BufferAttribute(Cc, 3)); return g; };
-  const G = [
-    merge([box(-0.5, 0.5, 0.12, 0.6, -0.5, 0.5, 1, 1), box(-0.3, 0.2, 0.6, 1.0, -0.44, 0.44, 0.18, 1)]),             // 승용차
-    merge([box(-0.5, 0.5, 0.1, 0.55, -0.5, 0.5, 1, 1), box(-0.42, 0.35, 0.55, 1.0, -0.46, 0.46, 0.2, 1)]),            // 승합·SUV
-    merge([box(0.28, 0.5, 0.08, 0.8, -0.5, 0.5, 0.85, 1), box(0.3, 0.5, 0.5, 0.75, -0.48, 0.48, 0.2, 0.9), box(-0.5, 0.25, 0.08, 1.0, -0.5, 0.5, 1, 1)]),   // 트럭·버스
+  const boxG = (x0, x1, y0, y1, z0, z1) => { const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0); g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2); return g; };
+  const mergeG = (gs, cols) => {   // 위치·법선(+색) 합치기
+    const P = [], N = [], Cc = [];
+    gs.forEach((g, k) => { const ng = g.index ? g.toNonIndexed() : g; P.push(...ng.attributes.position.array); N.push(...ng.attributes.normal.array); if (cols) for (let i = 0; i < ng.attributes.position.count; i++) Cc.push(...cols[k]); });
+    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(N, 3));
+    if (cols) g.setAttribute("color", new THREE.Float32BufferAttribute(Cc, 3)); return g;
+  };
+  const wheels = (xs, r, W) => mergeG(xs.flatMap(x => [-1, 1].map(sd => { const g = new THREE.CylinderGeometry(r, r, 0.24, 16); g.rotateX(Math.PI / 2); g.translate(x, r, sd * (W / 2 - 0.15)); return g; })));
+  const lamps = (L, W, y, h, rearY) => {   // 앞 전조등(흰색)·뒤 미등(빨강)
+    const gs = [], cs = [];
+    for (const sd of [-1, 1]) {
+      gs.push(boxG(L / 2 - 0.02, L / 2 + 0.06, y, y + h, sd * (W / 2 - 0.42) - 0.17, sd * (W / 2 - 0.42) + 0.17)); cs.push([1, 0.97, 0.88]);
+      gs.push(boxG(-L / 2 - 0.06, -L / 2 + 0.02, rearY, rearY + h, sd * (W / 2 - 0.35) - 0.17, sd * (W / 2 - 0.35) + 0.17)); cs.push([0.85, 0.06, 0.05]);
+    }
+    return mergeG(gs, cs);
+  };
+  const TYPES = [
+    { n: "승용차", L: 4.6, W: 1.82,
+      body: extr([[-2.3, 0.3], [2.25, 0.3], [2.3, 0.6], [2.18, 0.8], [1.05, 0.9], [0.42, 1.38], [-0.78, 1.42], [-1.78, 1.0], [-2.25, 0.95], [-2.32, 0.62]], 1.7, 0.06, 2),
+      glass: extr([[1.12, 0.9], [0.5, 1.33], [-0.76, 1.36], [-1.72, 1.0], [-1.2, 0.95], [0.6, 0.95]], 1.9, 0, 1), wh: wheels([1.42, -1.38], 0.32, 1.82), lp: lamps(4.6, 1.82, 0.66, 0.12, 0.74) },
+    { n: "SUV·승합", L: 4.8, W: 1.92,
+      body: extr([[-2.4, 0.36], [2.35, 0.36], [2.42, 0.72], [2.3, 0.94], [1.25, 1.02], [0.75, 1.7], [-2.22, 1.76], [-2.4, 1.56], [-2.43, 0.7]], 1.8, 0.06, 2),
+      glass: extr([[1.32, 1.02], [0.82, 1.64], [-2.12, 1.68], [-2.46, 1.46], [-2.46, 1.14], [1.0, 1.1]], 2.0, 0, 1), wh: wheels([1.5, -1.45], 0.36, 1.92), lp: lamps(4.8, 1.92, 0.78, 0.14, 0.95) },
+    { n: "트럭", L: 7.5, W: 2.3,
+      body: mergeG([extr([[2.0, 0.55], [3.72, 0.55], [3.75, 2.45], [3.5, 2.7], [2.0, 2.7]], 2.18, 0.06), boxG(-3.75, 1.9, 1.0, 3.0, -1.15, 1.15)]),
+      glass: extr([[3.82, 1.55], [3.82, 2.42], [3.55, 2.62], [2.45, 2.62], [2.45, 1.55]], 2.34), wh: mergeG([wheels([2.7, -1.5, -2.6], 0.46, 2.3), boxG(-3.6, 3.6, 0.4, 1.0, -0.6, 0.6)]), lp: lamps(7.5, 2.3, 0.75, 0.16, 0.75) },
+    { n: "버스", L: 11, W: 2.5,
+      body: extr([[-5.45, 0.35], [5.45, 0.35], [5.5, 2.9], [5.25, 3.2], [-5.35, 3.2], [-5.45, 2.9]], 2.38, 0.06, 1),
+      glass: extr([[5.6, 1.0], [5.6, 2.85], [-5.3, 2.85], [-5.3, 1.4], [4.6, 1.4], [4.6, 1.0]], 2.54), wh: wheels([3.7, -2.9], 0.5, 2.5), lp: lamps(11, 2.5, 0.65, 0.16, 0.9) },
   ];
-  const HGT = [1.45, 1.9, 3.0], cls = c => c[4] < 5.2 ? 0 : c[4] < 6.5 ? 1 : 2;
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.2 });
+  const mBody = new THREE.MeshPhysicalMaterial({ roughness: 0.32, metalness: 0.15, clearcoat: 0.8, clearcoatRoughness: 0.15 });
+  const mGlass = new THREE.MeshStandardMaterial({ color: srgb(0.09, 0.12, 0.15), roughness: 0.06, metalness: 0.7 });
+  const mTyre = new THREE.MeshStandardMaterial({ color: srgb(0.08, 0.08, 0.08), roughness: 0.85 });
+  const mShadow = (() => {   // 차 밑 접지 그림자 (가운데 진하고 가장자리 흐림)
+    const cv = document.createElement("canvas"); cv.width = 64; cv.height = 32; const x = cv.getContext("2d");
+    const g = x.createRadialGradient(32, 16, 4, 32, 16, 30); g.addColorStop(0, "rgba(0,0,0,0.75)"); g.addColorStop(0.55, "rgba(0,0,0,0.5)"); g.addColorStop(1, "rgba(0,0,0,0)");
+    x.setTransform(1, 0, 0, 0.5, 0, 8); x.fillStyle = g; x.fillRect(0, -16, 64, 64);
+    const tx = new THREE.CanvasTexture(cv);
+    return new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: tx, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+  })();
+  const mLamp = new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(0.6, 0.6, 0.6) });
+  // ── 도로 선 (길이 s, 높이) 미리 계산
+  const RD = ROADS.map(r => {
+    const p = r.p, n = p.length / 4, S_ = new Float32Array(n), Y = new Float32Array(n), B = new Uint8Array(n), off = 0.18 + (7 - r.k) * 0.025;
+    for (let i = 0; i < n; i++) {
+      if (i) S_[i] = S_[i - 1] + Math.hypot(p[i * 4] - p[i * 4 - 4], p[i * 4 + 1] - p[i * 4 - 3]);
+      const u = p[i * 4], v = p[i * 4 + 1], yc = p[i * 4 + 2]; B[i] = yc > hBil(u, v) + 1.5 ? 1 : 0; Y[i] = yc;
+    }
+    return { r, p, n, S: S_, Y, B, off, len: S_[n - 1] };
+  });
+  const at = (R, s) => {   // 도로 R의 길이 s 지점: 중심 u, v, 높이, 접선
+    const { p, S: S_, n } = R; s = clamp(s, 0, R.len);
+    let lo = 0, hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (S_[m] <= s) lo = m; else hi = m; }
+    const f = (s - S_[lo]) / Math.max(1e-6, S_[hi] - S_[lo]);
+    let tx = p[hi * 4] - p[lo * 4], tz = p[hi * 4 + 1] - p[lo * 4 + 1]; const tl = Math.hypot(tx, tz) || 1;
+    return { u: p[lo * 4] + (p[hi * 4] - p[lo * 4]) * f, v: p[lo * 4 + 1] + (p[hi * 4 + 1] - p[lo * 4 + 1]) * f, yc: R.Y[lo] + (R.Y[hi] - R.Y[lo]) * f, br: R.B[lo] || R.B[hi], tx: tx / tl, tz: tz / tl };
+  };
+  const place = (R, s, lat) => {   // 차로 위 한 점 (그린 도로 띠와 같은 높이 규칙)
+    const q = at(R, s), nx = -q.tz, nz = q.tx, x = q.u + nx * lat, z = q.v + nz * lat;
+    const y = (q.br ? q.yc : Math.max(hBil(x, z), q.yc - 0.5)) + R.off;
+    return { x, y, z, tx: q.tx, tz: q.tz };
+  };
+  // 차로 중심 (그린 차선과 같은 규칙: 차로 폭 = (도로 폭 − 가장자리) / 차로 수, 큰길 중앙분리대 1.4 m)
+  const lanes = r => {
+    const w = r.w, ln = Math.max(1, r.ln), lw = (w - (r.k < 4.5 ? 1.0 : 0.3)) / ln, med = !r.ow && r.k < 2.5 && w >= 18 ? 0.7 : 0;
+    if (r.ow) return { lw, c: Array.from({ length: ln }, (_, i) => -ln * lw / 2 + (i + 0.5) * lw) };
+    const nd = Math.max(1, Math.floor(ln / 2)); return { lw, c: Array.from({ length: nd }, (_, i) => med + (i + 0.5) * lw) };   // 진행 방향 오른쪽 (lat > 0), 반대 방향은 부호만 바꿈
+  };
+  // 가까운 도로 찾기: 2 m 마다 점, 10 m 칸으로 묶음
+  const grid = new Map(), key = (u, v) => Math.floor(u / 10) + "," + Math.floor(v / 10);
+  RD.forEach((R, ri) => { for (let s = 0; s <= R.len; s += 2) { const q = at(R, s), k = key(q.u, q.v); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(ri, s); } });
+  const nearest = (u, v) => {
+    let best = null, bd = 1e9; const gu = Math.floor(u / 10), gv = Math.floor(v / 10);
+    for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) { const L_ = grid.get((gu + a) + "," + (gv + b)); if (!L_) continue; for (let i = 0; i < L_.length; i += 2) { const q = at(RD[L_[i]], L_[i + 1]), d = Math.hypot(q.u - u, q.v - v); if (d < bd) { bd = d; best = [L_[i], L_[i + 1]]; } } }
+    if (!best) return null;
+    let [ri, s] = best; const R = RD[ri];
+    for (const ds of [1, 0.5, 0.25]) for (const sg of [-1, 1]) { const q0 = at(R, s), q1 = at(R, s + sg * ds); if (Math.hypot(q1.u - u, q1.v - v) < Math.hypot(q0.u - u, q0.v - v)) s = clamp(s + sg * ds, 0, R.len); }
+    const q = at(R, s); return { ri, s, lat: (u - q.u) * -q.tz + (v - q.v) * q.tx, ang: Math.atan2(q.tz, q.tx) };
+  };
+  // ── 차 나누기: 달리는 차 / 서 있는 차
+  const SPD = k => (k <= 2 ? 50 : k <= 4 ? 40 : 30) / 3.6;
+  const typeOf = (c, i) => c[4] >= 9.5 ? 3 : c[4] >= 6.5 ? 2 : c[4] >= 4.95 ? 1 : ((i * 2654435761) >>> 0) % 10 < 3 ? 1 : 0;
+  const cars = [], taken = new Map();
+  C.forEach((c, i) => {
+    const [u, v, , an, ln, wd, r, g, b] = c, t = typeOf(c, i), nr = nearest(u, v); if (!nr) return;
+    const R = RD[nr.ri], rd = R.r, hw = rd.w / 2;
+    const car = { t, col: [r, g, b], ln, wd, R, s: nr.s, lat: nr.lat, dir: 1, v: 0, u0: u, v0: v, an0: an };
+    const sameDir = Math.cos(an - nr.ang) >= 0 ? 1 : -1;
+    const moving = rd.w >= 6 && R.len >= 120 && rd.k < 6.5 && Math.abs(nr.lat) < hw + 0.5 && Math.abs(nr.lat) <= hw - 0.8;
+    if (moving) {
+      const L_ = lanes(rd);
+      car.dir = sameDir;                                                 // 찾을 때 정한 진행 방향(우측 통행) 그대로
+      const side = rd.ow ? 1 : (nr.lat >= 0 ? 1 : -1);                 // 양방향: 중심선 어느 쪽 차로인지
+      let li = 0, bd = 1e9; L_.c.forEach((cl, k) => { const d = Math.abs(side * cl - nr.lat); if (d < bd) { bd = d; li = k; } });
+      car.lat = side * L_.c[li]; car.lane = li;
+      car.v = SPD(rd.k) * (1 + 0.08 * (rd.ow ? 0 : L_.c.length - 1 - li));   // 안쪽 차로 조금 빠름
+      const kk = nr.ri + ":" + car.dir + ":" + li, arr = taken.get(kk) || [];
+      if (arr.some(s0 => Math.abs(s0 - car.s) < 7)) return;              // 같은 차로 7 m 안 겹침 빼기
+      arr.push(car.s); taken.set(kk, arr);
+    }
+    cars.push(car);
+  });
+  // ── 인스턴스
   const grp = new THREE.Group(); grp.name = "차";
-  const o = new THREE.Object3D(), col = new THREE.Color();
-  for (let k = 0; k < 3; k++) {
-    const L_ = C.filter(c => cls(c) === k); if (!L_.length) continue;
-    const im = new THREE.InstancedMesh(G[k], mat, L_.length);
-    L_.forEach((c, i) => {
-      const [u, v, yc, an, ln, wd, r, g, b] = c, yg = hBil(u, v), y = (yc > yg + 1.5 ? yc : Math.max(yg, yc - 0.5)) + 0.2;
-      o.position.set(u, y, v); o.rotation.set(0, -an, 0); o.scale.set(k === 0 ? clamp(ln, 3.8, 5.2) : ln, HGT[k], clamp(wd, 1.7, k === 2 ? 2.5 : 2.0)); o.updateMatrix();
-      im.setMatrixAt(i, o.matrix); im.setColorAt(i, col.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace));
-    });
-    im.castShadow = true; im.receiveShadow = true; im.userData = { name: "차", kind: "차" }; grp.add(im);
-  }
+  const IM = TYPES.map((T, k) => {
+    const list = cars.filter(c => c.t === k); if (!list.length) return null;
+    const mk = (g, m) => { const im = new THREE.InstancedMesh(g, m, list.length); im.castShadow = true; im.receiveShadow = true; im.userData = { name: T.n, kind: "차" }; im.frustumCulled = false; grp.add(im); return im; };
+    const sg = new THREE.PlaneGeometry(T.L + 0.7, T.W + 0.6); sg.rotateX(-Math.PI / 2); sg.translate(0, 0.04, 0);
+    const meshes = [mk(T.body, mBody), mk(T.glass, mGlass), mk(T.wh, mTyre), mk(T.lp, mLamp), mk(sg, mShadow)];
+    meshes[3].castShadow = false; meshes[4].castShadow = false; meshes[4].receiveShadow = false; meshes[4].renderOrder = 1;
+    const col = new THREE.Color();
+    list.forEach((c, i) => { c.i = i; meshes[0].setColorAt(i, col.setRGB(c.col[0] / 255, c.col[1] / 255, c.col[2] / 255, THREE.SRGBColorSpace)); });
+    return { T, list, meshes };
+  });
+  const o = new THREE.Object3D();
+  const put = (im, c, x, y, z, ang, f) => {
+    const T = im.T, sx = c.t >= 2 ? clamp(c.ln / T.L, 0.75, 1.3) : clamp(c.ln / T.L, 0.92, 1.1);
+    o.position.set(x, y, z); o.rotation.set(0, -ang, 0); o.scale.set(sx * f, f, f); o.updateMatrix();
+    for (const m of im.meshes) m.setMatrixAt(c.i, o.matrix);
+  };
+  const update = dt => {
+    for (const im of IM) {
+      if (!im) continue;
+      for (const c of im.list) {
+        if (!c.v && c._done) continue;
+        let x, y, z, ang, f = 1;
+        if (c.v) {
+          c.s += c.dir * c.v * dt;
+          if (c.s > c.R.len) c.s -= c.R.len; else if (c.s < 0) c.s += c.R.len;
+          const q = place(c.R, c.s, c.lat); x = q.x; y = q.y; z = q.z; ang = Math.atan2(q.tz, q.tx) + (c.dir < 0 ? Math.PI : 0);
+          f = clamp(Math.min(c.s, c.R.len - c.s) / 6, 0.001, 1);          // 도로 끝 6 m: 작아지며 사라짐
+        } else {   // 서 있는 차: 찾은 자리·방향 그대로
+          const q = place(c.R, c.s, c.lat); x = c.u0; z = c.v0; y = q.y; ang = c.an0; c._done = true;
+        }
+        put(im, c, x, y, z, ang, f);
+      }
+      for (const m of im.meshes) m.instanceMatrix.needsUpdate = true;
+    }
+  };
+  update(0);
   scene.add(grp);
-  return { grp, n: C.length };
+  const nMove = cars.filter(c => c.v).length;
+  return { grp, cars, n: cars.length, nMove, tick: dt => { if (grp.visible && S.carRun !== false) update(dt); }, night: k => mLamp.color.setScalar(0.6 + 1.6 * k) };
 })();
 
 // ───────────────────────── 나무 (점군에서 찾은 위치·높이·수관폭). 형상은 trees.js
@@ -1065,6 +1191,7 @@ function applyLight() {
   U.uPad.value.set(...LU_C.pad[S.season]); U.uFld.value.set(...LU_C.fld[S.season]);
   if (S.orig) { U.uPad.value.w = 0; U.uFld.value.w = 0; }
   if (LAND) LAND.season(S.season);
+  if (CARS3D) CARS3D.night(clamp(1 - day / 0.35, 0, 1));
   const hh = Math.floor(S.minute / 60), mm = S.minute % 60;
   $("clock").textContent = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
   $("tslider").value = S.minute;
@@ -1270,7 +1397,7 @@ function infoHtml() {
     <tr><td>계획 지형</td><td>${meta.src.plan}. 현재 지형과 1 m 넘게 다른 곳만 깎기·쌓기로 봄. 터널 구간 위 산은 현재 지형 그대로</td></tr>
     <tr><td>영상</td><td>${meta.src.ortho}. 계절 색은 영상에 색을 입힌 것</td></tr>
     ${meta.landuse ? `<tr><td>논·밭·하우스</td><td>논 ${fmt(meta.landuse.paddy, 0)}필지 · 밭 ${fmt(meta.landuse.field, 0)}필지 (계절마다 색 바꿈), 논두렁 ${fmt(meta.landuse.leveeKm, 1)} km, 담장 ${fmt(meta.landuse.wallKm, 1)} km, 비닐하우스 ${fmt(meta.landuse.gh, 0)}동 (${fmt(meta.landuse.ghM2, 0)} m²). ${meta.landuse.src}. 어두운 색 하우스 일부는 못 찾음</td></tr>` : ""}
-    ${meta.cars ? `<tr><td>차</td><td>${fmt(meta.cars.n, 0)}대. ${meta.cars.src}. 노면 사진에 일부 차가 남고, 차 아닌 그늘이 차로 잡힌 곳도 있음</td></tr>` : ""}
+    ${meta.cars ? `<tr><td>차</td><td>${fmt(CARS3D ? CARS3D.n : meta.cars.n, 0)}대 (달리는 차 ${fmt(CARS3D ? CARS3D.nMove : 0, 0)}대). ${meta.cars.src}. 차로 수·폭으로 차로 중심을 정해 가장 가까운 차로에 붙이고, 길이 120 m 넘는 폭 6 m 이상 도로의 차로 위 차는 그 차로를 따라 달림(큰길 50, 중로 40, 그 밖 30 km/h). 가장자리·골목 차는 주차로 보고 세워 둠. 밤에는 전조등·미등. 노면 사진에 일부 차가 남고, 그늘이 차로 잡힌 곳도 있음</td></tr>` : ""}
     <tr><td>나무</td><td>${fmt(meta.trees, 0)}그루. ${meta.src.trees}. 침엽·활엽은 높이와 수관폭 비율로 나눈 추정. 카메라에서 280 m 안(최대 5,000그루)은 가지·잎 다발로 자세히, 900 m 안은 잎 다발 수를 줄이고, 그 밖은 더 줄인 같은 모양. 겨울 활엽수는 잎 없는 가지. 완공 모습에서는 깎기·쌓기·구조물 자리 나무를 뺌</td></tr>
     <tr><td>구조물</td><td>${meta.src.bim.join(", ")}. Revit 모델을 0.2~0.25 m 격자로 줄임. 강연선·배수관 등 속 부재는 뺌</td></tr>
     <tr><td>터널 라이닝</td><td>${meta.lining ? meta.lining.src : ""}. 이 단면을 선형·계획고를 따라 3 m 간격으로 이어 그림 (BIM 라이닝을 줄이면 단면이 우글거려 쓰지 않음). 갱구부는 BIM. 갱구에서 지형이 이 단면 안에 들어오는 칸은 비워 터널 입구를 뚫음</td></tr>
@@ -1474,6 +1601,7 @@ function loop(now) {
     if (S.trainS > NT + TRAIN_LEN + 40) S.trainS = -40;
   }
   if (train.visible) placeTrain();
+  if (CARS3D) CARS3D.tick(dt * (SIM ? S.spd : 1));
   carObjs[0].o.visible = !(SIM && SIM.cam === "cab");   // 운전실 시점: 카메라가 맨 앞 칸 안에 있어 앞면이 가림
   if (!SIM) {   // 열차 따라가기 중 터널 안: 시뮬과 같이 지형을 비춰 열차가 보이게, 나오면 원래대로
     const inT = S.follow && S.plan && trainBuried(S.trainS);
@@ -1510,4 +1638,4 @@ goView(VIEWS[0]);
 $("load").remove();
 requestAnimationFrame(loop);
 const look = (tg, pos) => { S.follow = false; tween = { t0: performance.now(), d: 600, p0: camera.position.clone(), q0: controls.target.clone(), p1: new THREE.Vector3(...pos), q1: new THREE.Vector3(...tg) }; };
-window.DIORAMA = { AU, simStart, simEnd, get SIM() { return SIM; }, renderer, TREES, S, scene, camera, controls, meta, goView, VIEWS, setPlan, setUnder, setSeason, applyLight, look };
+window.DIORAMA = { AU, simStart, simEnd, get SIM() { return SIM; }, renderer, TREES, S, scene, camera, controls, meta, goView, VIEWS, setPlan, setUnder, setSeason, applyLight, look, CARS3D };
