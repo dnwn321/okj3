@@ -673,7 +673,7 @@ const vwMesh = await (async () => {
   return m;
 })();
 
-// ───────────────────────── 도로 (OpenStreetMap, tools/diorama_city_okj.py): 아스팔트·차선·중앙선·횡단보도·보도. 교차점 둘레는 차선을 지움
+// ───────────────────────── 도로 (수치지도 또는 OpenStreetMap, tools/diorama_city_okj.py): 아스팔트·차선·중앙선·횡단보도·보도. 교차점 둘레는 차선을 지움
 const ROADS = meta.roads ? await fetch(BASE + "roads.json" + VQ).then(r => r.json()).catch(() => []) : [];
 const hBil = (u, v) => {
   const x = clamp((u + half) / step, 0, nu - 1.001), z = clamp((v + hv) / step, 0, nv - 1.001), j = Math.floor(x), i = Math.floor(z), fx = x - j, fz = z - i;
@@ -685,8 +685,9 @@ const roadMesh = (() => {
   const P = [], R = [], Q = [], I = [], fr = [];
   for (let ri = 0; ri < ROADS.length; ri++) {
     const r = ROADS[ri], p = r.p, n = p.length / 4; if (n < 2) continue;
-    for (const part of r.sw > 0 ? [1, 0] : [0]) {
-      const hw = r.w / 2 + (part ? r.sw : 0), off = part ? 0.12 : 0.18 + (7 - r.k) * 0.025;
+    // 띠 하나 = 가로 위치 la..lb (m, 왼쪽 +), 높이 offA/offB 를 길 따라 이음. part 0 차도, 1 보도, 2 연석 면(세운 면)
+    const off0 = 0.18 + (7 - r.k) * 0.025, CURB = 0.15;
+    const strip = (la, lb, oa, ob, part) => {
       let s = 0;
       for (let i = 0; i < n; i++) {
         const u = p[i * 4], v = p[i * 4 + 1], yc = p[i * 4 + 2], jd = p[i * 4 + 3];
@@ -694,19 +695,27 @@ const roadMesh = (() => {
         let tx = p[b * 4] - p[a * 4], tz = p[b * 4 + 1] - p[a * 4 + 1]; const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
         if (i) s += Math.hypot(u - p[i * 4 - 4], v - p[i * 4 - 3]);
         const nx = -tz, nz = tx, bridge = yc > hBil(u, v) + 1.5;
-        for (const sg of [-1, 1]) {
-          const x = u + nx * hw * sg, z = v + nz * hw * sg;
-          P.push(x, (bridge ? yc : Math.max(hBil(x, z), yc - 0.5)) + off, z); R.push(-hw * sg, s, jd, part); Q.push(r.w, r.ln, r.ow, r.k);
+        for (const [l, o] of [[la, oa], [lb, ob]]) {
+          const x = u + nx * l, z = v + nz * l;
+          const y = bridge ? yc : Math.max(hBil(x, z), yc - 0.5);
+          P.push(x, y + o, z); R.push(-l, s, jd, part); Q.push(r.w, r.ln, r.ow, r.k);
         }
         const v0 = P.length / 3 - 2;
         if (i) { I.push(v0 - 2, v0 - 1, v0, v0 - 1, v0 + 1, v0); fr.push(ri, ri); }
       }
+    };
+    const hw = r.w / 2;
+    strip(-hw, hw, off0, off0, 0);
+    if (r.sw > 0) for (const sg of [-1, 1]) {
+      const li = sg * hw, lo = sg * (hw + r.sw);
+      strip(Math.min(lo, li), Math.max(lo, li), off0 + CURB, off0 + CURB, 1);   // 보도 (차도보다 15 cm 높음). 왼쪽→오른쪽 순서라야 앞면
+      strip(li, li + 0.0001 * sg, off0, off0 + CURB, 2);        // 연석 세운 면
     }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); g.setAttribute("aR", new THREE.Float32BufferAttribute(R, 4)); g.setAttribute("aQ", new THREE.Float32BufferAttribute(Q, 4));
   g.setIndex(I); g.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });   // 연석 세운 면은 양쪽에서 보임
   mat.onBeforeCompile = sh => {
     sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute vec4 aR; attribute vec4 aQ; varying vec4 vR; varying vec4 vQ;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvR = aR; vQ = aQ;");
@@ -720,7 +729,9 @@ const roadMesh = (() => {
         float det = 1.0 - smoothstep(0.12, 0.45, fl);
         float nz = fract(sin(dot(floor(vec2(lat, s) * 3.0), vec2(12.9898, 78.233))) * 43758.5453);
         vec3 c;
-        if (vR.w > 0.5) {   // 보도: 0.6 m 블록, 차도 쪽 연석
+        if (vR.w > 1.5) {   // 연석 세운 면: 밝은 콘크리트
+          c = vec3(0.74, 0.73, 0.7);
+        } else if (vR.w > 0.5) {   // 보도: 0.6 m 블록, 차도 쪽 연석
           c = vec3(0.64, 0.62, 0.58) * (0.96 + 0.05 * nz);
           float joint = max(1.0 - smoothstep(0.0, 0.04 + fsw, abs(fract(s / 0.6) - 0.5) - 0.46), 1.0 - smoothstep(0.0, 0.04 + fl, abs(fract(lat / 0.6) - 0.5) - 0.46));
           c *= 1.0 - 0.1 * joint * det;
@@ -731,8 +742,10 @@ const roadMesh = (() => {
             float white = 0.0, yellow = 0.0, jf = smoothstep(hw * 1.2 + 1.0, hw * 1.2 + 2.0, jd);
             if (k < 4.5) white += band(al, hw - 0.45, hw - 0.3, fl);                    // 길 가장자리 선
             float lw = (w - (k < 4.5 ? 1.0 : 0.3)) / ln, dash = step(fract(s / 15.0), 0.4);
+            bool med = ow < 0.5 && k < 2.5 && w >= 18.0;                                // 폭 18 m 넘는 양방향 큰길: 중앙분리대 1.4 m
             if (ow < 0.5 && ln >= 2.0 && k < 5.5) {
-              if (k < 4.5) yellow += band(al, 0.1, 0.25, fl);                          // 중앙선 (황색 실선 두 줄)
+              if (med) { if (al < 0.7) { c = al < 0.55 ? vec3(0.3, 0.42, 0.22) * (0.9 + 0.2 * nz) : vec3(0.76, 0.75, 0.72); } yellow += band(al, 0.75, 0.9, fl); }
+              else if (k < 4.5) yellow += band(al, 0.1, 0.25, fl);                     // 중앙선 (황색 실선 두 줄)
               else yellow += band(al, -1.0, 0.075, fl) * step(fract(s / 8.0), 0.5);    // 마을길: 황색 점선
               float nd = floor(ln * 0.5);
               for (int i = 1; i < 4; i++) { float fi = float(i); if (fi >= nd) break; white += band(al, fi * lw - 0.07, fi * lw + 0.07, fl) * dash; }
@@ -751,8 +764,45 @@ const roadMesh = (() => {
         diffuseColor.rgb = c;
       }`);
   };
-  const m = new THREE.Mesh(g, mat);
-  m.receiveShadow = true; m.name = "도로"; m.userData = { name: "도로", kind: "도로", fr: Uint32Array.from(fr) }; scene.add(m);
+  // 도로 노면 사진 (브이월드 3D 지도처럼 항공사진, tools/diorama_roadphoto_okj.py): 길이 방향 몇 장으로 나눈 사진을
+  // 삼각형 가운데가 들어가는 장마다 재질을 따로 둠. 사진이 없으면 위에서 그린 차선 그대로
+  let mats = mat, frO = fr;
+  const RI = new URLSearchParams(location.search).get("rp") === "0" ? null : meta.roadimg;   // ?rp=0 이면 사진 없이 그린 도로
+  if (RI && RI.tiles && RI.tiles.length) {
+    const tl = new THREE.TextureLoader(), T = RI.tiles, nt = T.length, nTri = I.length / 3;
+    const bins = T.map(() => []), frB = T.map(() => []);
+    for (let t = 0; t < nTri; t++) {
+      const vz = (P[I[t * 3] * 3 + 2] + P[I[t * 3 + 1] * 3 + 2] + P[I[t * 3 + 2] * 3 + 2]) / 3;
+      let k = 0; while (k < nt - 1 && vz > (T[k].v1 + T[k + 1].v0) / 2) k++;
+      bins[k].push(I[t * 3], I[t * 3 + 1], I[t * 3 + 2]); frB[k].push(fr[t]);
+    }
+    const I2 = [].concat(...bins); frO = [].concat(...frB);
+    g.setIndex(I2); g.clearGroups();
+    let o = 0; mats = [];
+    T.forEach((tt, k) => {
+      g.addGroup(o, bins[k].length, k); o += bins[k].length;
+      const tx = tl.load(BASE + tt.f + VQ); tx.colorSpace = THREE.SRGBColorSpace; tx.flipY = false; tx.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      const mm = mat.clone();
+      mm.onBeforeCompile = sh => {
+        mat.onBeforeCompile(sh);
+        sh.uniforms.uRT = { value: tx }; sh.uniforms.uRB = { value: new THREE.Vector3(half, tt.v0, tt.v1) };
+        sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec2 vRW;")
+          .replace("#include <begin_vertex>", "#include <begin_vertex>\nvRW = position.xz;");
+        sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nuniform sampler2D uRT; uniform vec3 uRB; varying vec2 vRW;")
+          .replace("diffuseColor.rgb = c;", `vec2 ruv = vec2((vRW.x + uRB.x) / (2.0 * uRB.x), (vRW.y - uRB.y) / (uRB.z - uRB.y));
+        vec3 ph = texture2D(uRT, ruv).rgb;
+        // 사진 노면 + 보도 연석만 살짝. 사진이 회색 단색(사진 없는 곳)이면 그린 것
+        float isGrey = step(length(ph - vec3(0.105, 0.105, 0.1)), 0.012);
+        vec3 pc = ph * 1.08;
+        if (vR.w > 1.5 || (vR.w > 0.5 && abs(vR.x) < vQ.x * 0.5 + 0.25)) pc = mix(pc, vec3(0.78, 0.77, 0.74), 0.55);
+        diffuseColor.rgb = mix(pc, c, isGrey);`);
+      };
+      mm.customProgramCacheKey = () => "roadphoto";
+      mats.push(mm);
+    });
+  }
+  const m = new THREE.Mesh(g, mats);
+  m.receiveShadow = true; m.name = "도로"; m.userData = { name: "도로", kind: "도로", fr: Uint32Array.from(frO) }; scene.add(m);
   return m;
 })();
 
@@ -1045,7 +1095,7 @@ canvas.addEventListener("click", e => {
   let h = "";
   if (hit.object === terrain) h = `<b>${meta.planSame ? "지형 (SRTM 30 m)" : S.plan ? "계획 지형" : "드론 점군 지형"}</b><br>EL ${fmt(el, 2)} m`;
   else if (hit.object === vwMesh) { const sg = vwMesh.userData.segs.find(q => hit.face.a >= q.v0 && hit.face.a < q.v0 + q.nv); h = `<b>${sg ? sg.k : "건물"}</b> <span style="color:#5f5a52">브이월드 3D 모델</span><br>EL ${fmt(hit.point.y + meta.Y0, 1)} m`; }
-  else if (hit.object === roadMesh) { const r = ROADS[roadMesh.userData.fr[hit.faceIndex]]; h = `<b>${r.nm || "도로"}</b> <span style="color:#5f5a52">OSM</span><br>차도 폭 약 ${fmt(r.w, 1)} m · ${r.ln}차로${r.ow ? " · 일방" : ""}${r.sw ? ` · 보도 ${fmt(r.sw, 1)} m` : ""}`; }
+  else if (hit.object === roadMesh) { const r = ROADS[roadMesh.userData.fr[hit.faceIndex]]; h = `<b>${r.nm || "도로"}</b> <span style="color:#5f5a52">${meta.roadimg ? "수치지도 · 정사영상 2024" : "OSM"}</span><br>차도 폭 약 ${fmt(r.w, 1)} m · ${r.ln}차로${r.ow ? " · 일방" : ""}${r.sw ? ` · 보도 ${fmt(r.sw, 1)} m` : ""}`; }
   else if (hit.object === bldgMesh) { const b = BLDG[bldgMesh.userData.fb[hit.faceIndex]]; h = `<b>${b.n || "건물"}</b> <span style="color:#5f5a52">${b.u || ""}</span><br>높이 ${fmt(b.h, 1)} m${b.f ? ` · 지상 ${b.f}층` : ""}<br>지붕 EL ${fmt(b.b + 0.3 + b.h + meta.Y0, 1)} m`; }
   else h = `<b>${hit.object.userData.name}</b> <span style="color:#5f5a52">${KIND_TXT[hit.object.userData.kind] || hit.object.userData.kind || ""}</span><br>EL ${fmt(el, 2)} m (BIM 가표고 −100 m 적용)`;
   h += `<br><span class="num">${staTxt(sta)} 부근 · ${side}</span><br>F.L ${fmt(TRK.y[i] + meta.Y0, 2)} m (실제 EL)`;
