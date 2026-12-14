@@ -791,10 +791,10 @@ const roadMesh = (() => {
         sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nuniform sampler2D uRT; uniform vec3 uRB; varying vec2 vRW;")
           .replace("diffuseColor.rgb = c;", `vec2 ruv = vec2((vRW.x + uRB.x) / (2.0 * uRB.x), (vRW.y - uRB.y) / (uRB.z - uRB.y));
         vec3 ph = texture2D(uRT, ruv).rgb;
-        // 사진 노면 + 보도 연석만 살짝. 사진이 회색 단색(사진 없는 곳)이면 그린 것
+        // 사진 노면. 사진이 회색 단색(사진 없는 곳)이면 그린 것
         float isGrey = step(length(ph - vec3(0.105, 0.105, 0.1)), 0.012);
         vec3 pc = ph * 1.08;
-        if (vR.w > 1.5 || (vR.w > 0.5 && abs(vR.x) < vQ.x * 0.5 + 0.25)) pc = mix(pc, vec3(0.78, 0.77, 0.74), 0.55);
+        if (vR.w > 1.5) pc = mix(pc, vec3(0.7, 0.69, 0.66), 0.5);   // 연석 세운 면만 밝게. 윗면은 사진 그대로 (그린 연석선이 사진 속 경계와 어긋났음)
         diffuseColor.rgb = mix(pc, c, isGrey);`);
       };
       mm.customProgramCacheKey = () => "roadphoto";
