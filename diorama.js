@@ -11,6 +11,7 @@ const BASE = `./${SITE}/`;
 const $ = id => document.getElementById(id);
 const D2R = Math.PI / 180;
 const srgb = (r, g, b) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
+const BU = { uNight: { value: 0 } };   // 건물 창 불빛 (밤)
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const staTxt = s => { const k = Math.floor(s / 1000), m = s - k * 1000; return `${k}km${m.toFixed(0).padStart(3, "0")}`; };
@@ -479,21 +480,250 @@ function buildWalls(h) {
 }
 
 // ───────────────────────── 건물 (브이월드 건축물정보 바닥 모양 + 높이). 한 덩어리로 합쳐 그림, 누르면 이름·높이
+// 건물: 남산 모형처럼 벽에 층·창문, 옥상에 계단실·실외기를 그림. 지붕색은 위성영상(builder가 바닥 모양 안쪽 화소 중앙값을 c에 넣음)
+//   벽 aW = (벽 가운데 기준 가로 m, 벽 길이, 바닥에서 높이, 0 벽 / 1 지붕 / 2 민무늬), aB = (층 높이, 지붕 높이, 무작위, 0 주택·1 공동주택·2 근생·업무·3 공장·창고)
 const bldgMesh = (() => {
   if (!BLDG || !BLDG.length) return null;
-  const pos = [], fb = [];
+  const P = [], CL = [], AW = [], AB = [], fb = [];
+  const rnd = (i, k) => { const x = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return x - Math.floor(x); };
+  const WALL = [
+    [[0.88, 0.84, 0.76], [0.74, 0.50, 0.40], [0.91, 0.90, 0.87], [0.74, 0.72, 0.68], [0.84, 0.75, 0.62]],
+    [[0.92, 0.91, 0.88], [0.87, 0.84, 0.78], [0.82, 0.82, 0.82]],
+    [[0.85, 0.84, 0.81], [0.74, 0.58, 0.48], [0.89, 0.86, 0.79], [0.66, 0.68, 0.71]],
+    [[0.82, 0.84, 0.85], [0.88, 0.87, 0.82], [0.70, 0.75, 0.80], [0.79, 0.80, 0.77]],
+  ];
+  const ROOF0 = [[0.60, 0.36, 0.30], [0.58, 0.70, 0.64], [0.62, 0.64, 0.62], [0.42, 0.55, 0.68]];
+  const kindOf = (b, area) => {
+    const u = b.u || "";
+    if (u === "02000") return 1;
+    if (/^(17|18|19|21|22|Z)/.test(u)) return 3;
+    if (u === "01000") return b.f >= 3 ? 1 : 0;
+    if (u) return 2;
+    if (area > 350 && b.h <= 12) return 3;
+    return b.f >= 3 || b.h >= 9 ? 2 : 0;
+  };
+  const inPoly = (pts, x, y) => { let c = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const a = pts[i], b = pts[j]; if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; };
+  let col = [1, 1, 1], ab = [3, 3, 0, 0];
+  const V = (x, y, z, s, eL, zz, mode) => { P.push(x, y, z); CL.push(...col); AW.push(s, eL, zz, mode); AB.push(...ab); };
+  const tri = (a, b, c) => { V(...a); V(...b); V(...c); };
+  const quad = (a, b, c, d) => { tri(a, b, c); tri(a, c, d); };
+  // 상자 (옥상 설비): 가운데 x,z, 축 e, 크기 a×b×h, 바닥 y
+  const box = (x, z, e, a, b, y, h) => {
+    const f = [e.x * a / 2, e.y * a / 2], g = [-e.y * b / 2, e.x * b / 2];
+    const c = [[x - f[0] - g[0], z - f[1] - g[1]], [x + f[0] - g[0], z + f[1] - g[1]], [x + f[0] + g[0], z + f[1] + g[1]], [x - f[0] + g[0], z - f[1] + g[1]]];
+    for (let k = 0; k < 4; k++) { const p = c[k], q = c[(k + 1) % 4]; quad([p[0], y, p[1], 0, 0, 0, 2], [q[0], y, q[1], 0, 0, 0, 2], [q[0], y + h, q[1], 0, 0, 0, 2], [p[0], y + h, p[1], 0, 0, 0, 2]); }
+    quad([c[0][0], y + h, c[0][1], 0, 0, 0, 2], [c[3][0], y + h, c[3][1], 0, 0, 0, 2], [c[2][0], y + h, c[2][1], 0, 0, 0, 2], [c[1][0], y + h, c[1][1], 0, 0, 0, 2]);
+  };
   for (let bi = 0; bi < BLDG.length; bi++) {
     const b = BLDG[bi], r = b.r, n = r.length / 2; if (n < 3) continue;
     const pts = []; for (let k = 0; k < n; k++) pts.push(new THREE.Vector2(r[k * 2], r[k * 2 + 1]));
     if (THREE.ShapeUtils.isClockWise(pts)) pts.reverse();
-    const y0 = b.b, y1 = b.b + 0.3 + b.h, f0 = pos.length / 9;
-    for (const [a, c, d] of THREE.ShapeUtils.triangulateShape(pts, [])) pos.push(pts[a].x, y1, pts[a].y, pts[d].x, y1, pts[d].y, pts[c].x, y1, pts[c].y);
-    for (let k = 0; k < n; k++) { const a = pts[k], c = pts[(k + 1) % n]; pos.push(a.x, y0, a.y, c.x, y0, c.y, c.x, y1, c.y, a.x, y0, a.y, c.x, y1, c.y, a.x, y1, a.y); }
-    for (let f = f0; f < pos.length / 9; f++) fb.push(bi);
+    const area = Math.abs(THREE.ShapeUtils.area(pts)), kind = kindOf(b, area), f0 = P.length / 9;
+    // 가장 작은 둘레 사각형 (박공지붕·옥상 설비 방향)
+    let best = null;
+    for (let k = 0; k < n; k++) {
+      const d = pts[(k + 1) % n].clone().sub(pts[k]); if (d.length() < 0.5) continue; d.normalize();
+      let a0 = 1e9, a1 = -1e9, b0 = 1e9, b1 = -1e9;
+      for (const p of pts) { const a = p.x * d.x + p.y * d.y, c = -p.x * d.y + p.y * d.x; a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, c); b1 = Math.max(b1, c); }
+      const ar = (a1 - a0) * (b1 - b0); if (!best || ar < best.ar) best = { ar, d, a0, a1, b0, b1 };
+    }
+    if (best && best.a1 - best.a0 < best.b1 - best.b0) {   // 긴 쪽을 d로
+      const d = new THREE.Vector2(-best.d.y, best.d.x); best = { ar: best.ar, d, a0: best.b0, a1: best.b1, b0: -best.a1, b1: -best.a0 };
+    }
+    const fill = best ? area / best.ar : 0;
+    const floors = b.f > 0 ? b.f : Math.max(1, Math.round(b.h / (kind === 3 ? 6 : 3.2)));
+    const fh = kind === 3 && floors <= 2 ? b.h / floors : Math.min(6, Math.max(2.6, b.h / floors));
+    const gable = best && ((kind === 0 && floors <= 2 && area > 25 && area < 320 && fill > 0.8) || (kind === 3 && fill > 0.85 && area < 5000));
+    const par = gable ? 0 : kind === 0 ? 0.5 : 0.9;
+    const wc = WALL[kind][Math.floor(rnd(bi, 1) * WALL[kind].length)];
+    const y0 = b.b, y1 = b.b + 0.3 + b.h, zt = b.h + 0.3;
+    ab = [fh, zt, rnd(bi, 2), kind];
+    // 벽 (난간까지)
+    col = wc;
+    for (let k = 0; k < n; k++) {
+      const a = pts[k], c = pts[(k + 1) % n], eL = a.distanceTo(c);
+      quad([a.x, y0, a.y, -eL / 2, eL, 0, 0], [c.x, y0, c.y, eL / 2, eL, 0, 0], [c.x, y1 + par, c.y, eL / 2, eL, zt + par, 0], [a.x, y1 + par, a.y, -eL / 2, eL, zt + par, 0]);
+    }
+    // 지붕색: 위성영상 색을 쓰되 너무 어두우면(그림자·영상 흐림) 용도별 기본색 쪽으로
+    let rc = ROOF0[kind];
+    if (b.c) {
+      const c = srgb(b.c[0] / 255, b.c[1] / 255, b.c[2] / 255), l = 0.3 * c.r + 0.6 * c.g + 0.1 * c.b;
+      const k0 = srgb(...ROOF0[kind]), t = Math.min(1, Math.max(0, (l - 0.03) / 0.12));
+      rc = null; col = [k0.r + (c.r * 1.25 - k0.r) * t, k0.g + (c.g * 1.25 - k0.g) * t, k0.b + (c.b * 1.25 - k0.b) * t];
+    }
+    if (rc) { const k0 = srgb(...rc); col = [k0.r, k0.g, k0.b]; }
+    const roofCol = col;
+    if (gable) {
+      const { d, a0, a1, b0, b1 } = best, e = new THREE.Vector2(-d.y, d.x);
+      const am = (a0 + a1) / 2, bm = (b0 + b1) / 2, A = (a1 - a0) / 2, B = (b1 - b0) / 2;
+      const rise = Math.min(kind === 0 ? 3.2 : 2.5, B * (kind === 0 ? 0.5 : 0.14)), o = 0.4, sl = rise / B;
+      const W = (a, c, y, m) => { const x = d.x * (am + a) + e.x * (bm + c), z = d.y * (am + a) + e.y * (bm + c); return [x, y, z, 0, 0, 0, m]; };
+      quad(W(-A - o, -B - o, y1 - o * sl, 1), W(A + o, -B - o, y1 - o * sl, 1), W(A + o, 0, y1 + rise, 1), W(-A - o, 0, y1 + rise, 1));
+      quad(W(A + o, B + o, y1 - o * sl, 1), W(-A - o, B + o, y1 - o * sl, 1), W(-A - o, 0, y1 + rise, 1), W(A + o, 0, y1 + rise, 1));
+      col = wc;
+      tri(W(-A, -B, y1, 2), W(-A, 0, y1 + rise, 2), W(-A, B, y1, 2));
+      tri(W(A, B, y1, 2), W(A, 0, y1 + rise, 2), W(A, -B, y1, 2));
+    } else {
+      for (const [a, c, d] of THREE.ShapeUtils.triangulateShape(pts, [])) tri([pts[a].x, y1, pts[a].y, 0, 0, 0, 1], [pts[d].x, y1, pts[d].y, 0, 0, 0, 1], [pts[c].x, y1, pts[c].y, 0, 0, 0, 1]);
+      // 옥상 설비: 계단실·물탱크·실외기 (바닥 모양 안쪽, 벽에서 띄워)
+      if (best && kind !== 3 && (floors >= 2 || kind > 0) && area > 60) {
+        const { d } = best; let tries = 0;
+        const free = (x, z, m) => inPoly(pts, x, z) && inPoly(pts, x + m, z) && inPoly(pts, x - m, z) && inPoly(pts, x, z + m) && inPoly(pts, x, z - m);
+        let minx = 1e9, maxx = -1e9, minz = 1e9, maxz = -1e9; for (const p of pts) { minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x); minz = Math.min(minz, p.y); maxz = Math.max(maxz, p.y); }
+        const want = [[3.0, 3.6, 2.7, wc]];
+        if (kind === 1) want.push([2.4, 2.4, 1.8, [0.80, 0.82, 0.86]]);
+        for (let q = 0; q < Math.min(6, Math.ceil(area / 120)); q++) want.push([1.0, 0.7, 0.9, [0.83, 0.84, 0.85]]);
+        for (const [a, c, h, cc] of want) {
+          if (a > 2 && area < 120) continue;
+          while (tries++ < 40) {
+            const x = minx + (maxx - minx) * rnd(bi, 10 + tries), z = minz + (maxz - minz) * rnd(bi, 60 + tries);
+            if (!free(x, z, Math.max(a, c) / 2 + 0.6)) continue;
+            const k0 = srgb(...cc); col = [k0.r, k0.g, k0.b]; box(x, z, d, a, c, y1, h); break;
+          }
+        }
+      }
+    }
+    for (let f = f0; f < P.length / 9; f++) fb.push(bi);
   }
-  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
-  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: srgb(0.80, 0.79, 0.76), roughness: 0.85, flatShading: true, side: THREE.DoubleSide }));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); g.setAttribute("color", new THREE.Float32BufferAttribute(CL, 3));
+  g.setAttribute("aW", new THREE.Float32BufferAttribute(AW, 4)); g.setAttribute("aB", new THREE.Float32BufferAttribute(AB, 4));
+  g.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true, side: THREE.DoubleSide });
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.uNight = BU.uNight;
+    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute vec4 aW; attribute vec4 aB; varying vec4 vW; varying vec4 vB;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvW = aW; vB = aB;");
+    sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec4 vW; varying vec4 vB; uniform float uNight;")
+      .replace("#include <color_fragment>", `#include <color_fragment>
+      vec3 bEm = vec3(0.0);
+      {
+        float eL = vW.y, z = vW.z, fh = vB.x, top = vB.y, kind = vB.w;
+        float s = vW.x + eL * 0.5, fz = z / fh, lv = floor(fz), fy = fract(fz);
+        float bw = kind < 0.5 ? 2.7 : kind < 1.5 ? 3.0 : kind < 2.5 ? 3.6 : 6.0;
+        float nb = max(1.0, floor(eL / bw + 0.3)), bwa = eL / nb, bx = fract(s / bwa), bi = floor(s / bwa);
+        float fzw = fwidth(fz), bxw = fwidth(bx) + 1e-4, fyw = fwidth(fy) + 1e-4;
+        float det = 1.0 - smoothstep(0.08, 0.2, fzw);   // 멀어 창이 화소보다 작으면 섞인 색으로
+        vec3 wc = diffuseColor.rgb, c = wc;
+        if (vW.w < 0.5) {
+          if (z > top - 0.3) { c = wc * 1.04; if (z > top + 0.4) c = wc * 0.78; }    // 난간과 머리 띠
+          else if (z < 0.5) c = wc * 0.7;                                           // 바닥 띠
+          else if (eL > 1.8) {
+            if (kind > 2.5) {   // 공장·창고: 골강판, 위쪽 띠창, 가운데 셔터
+              c = wc * (0.93 + 0.07 * smoothstep(0.35, 0.65, abs(fract(s / 0.6) - 0.5) * 2.0) * det);
+              float strip = step(0.08, bx) * step(bx, 0.92) * step(top - 1.6, z) * step(z, top - 0.8);
+              float door = (abs(bi - floor(nb * 0.5)) < 0.5 && eL > 9.0) ? step(0.15, bx) * step(bx, 0.85) * step(z, min(4.5, top * 0.7)) : 0.0;
+              c = mix(c, vec3(0.17, 0.21, 0.27), strip * det);
+              c = mix(c, wc * 0.72 * (0.92 + 0.08 * step(0.5, fract(z / 0.22))), door);
+              bEm = vec3(1.0, 0.85, 0.6) * strip * det * uNight * 0.35;
+            } else {
+              vec2 lo = vec2(0.26, 0.36), hi = vec2(0.74, 0.8);
+              if (kind > 1.5 && lv < 0.5) { lo = vec2(0.06, 0.1); hi = vec2(0.94, 0.9); }     // 1층 가게 유리
+              else if (kind > 0.5 && kind < 1.5) { lo = vec2(0.08, 0.3); hi = vec2(0.92, 0.86); }
+              else if (kind > 1.5) { lo = vec2(0.12, 0.32); hi = vec2(0.88, 0.84); }
+              float win = smoothstep(lo.x - bxw, lo.x + bxw, bx) * (1.0 - smoothstep(hi.x - bxw, hi.x + bxw, bx))
+                        * smoothstep(lo.y - fyw, lo.y + fyw, fy) * (1.0 - smoothstep(hi.y - fyw, hi.y + fyw, fy));
+              float frame = win * (1.0 - smoothstep(lo.x + 0.05 - bxw, lo.x + 0.05 + bxw, bx) * (1.0 - smoothstep(hi.x - 0.05 - bxw, hi.x - 0.05 + bxw, bx))
+                        * smoothstep(lo.y + 0.04 - fyw, lo.y + 0.04 + fyw, fy) * (1.0 - smoothstep(hi.y - 0.04 - fyw, hi.y - 0.04 + fyw, fy)));
+              float rr = fract(sin(dot(vec3(bi, lv, vB.z * 91.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+              vec3 glass = mix(vec3(0.12, 0.16, 0.21), vec3(0.45, 0.53, 0.6), fy * 0.55 + rr * 0.18);
+              float slab = kind > 0.5 ? 1.0 - smoothstep(0.025, 0.025 + fyw * 1.5, fy) : 0.0;
+              c = mix(c, c * 0.8, slab * det);
+              c = mix(c, mix(glass, vec3(0.86, 0.87, 0.88), frame), win * det);
+              c = mix(c, mix(wc, vec3(0.3, 0.35, 0.42), 0.3), 1.0 - det);
+              bEm = vec3(1.0, 0.8, 0.5) * mix(0.22, win * (1.0 - frame) * step(0.5, rr), det) * uNight * 0.85;   // 멀면 반쯤 켜진 고른 빛
+            }
+          }
+          diffuseColor.rgb = c;
+        }
+      }`)
+      .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += bEm;");
+  };
+  const m = new THREE.Mesh(g, mat);
   m.castShadow = m.receiveShadow = true; m.userData = { name: "건물", kind: "건물", fb: Uint32Array.from(fb) }; m.name = "건물"; scene.add(m);
+  return m;
+})();
+
+// ───────────────────────── 도로 (OpenStreetMap, tools/diorama_city_okj.py): 아스팔트·차선·중앙선·횡단보도·보도. 교차점 둘레는 차선을 지움
+const ROADS = meta.roads ? await fetch(BASE + "roads.json" + VQ).then(r => r.json()).catch(() => []) : [];
+const hBil = (u, v) => {
+  const x = clamp((u + half) / step, 0, nu - 1.001), z = clamp((v + hv) / step, 0, nv - 1.001), j = Math.floor(x), i = Math.floor(z), fx = x - j, fz = z - i;
+  const h = hPlan, a = h[i * nu + j], b = h[i * nu + j + 1], c = h[(i + 1) * nu + j], d = h[(i + 1) * nu + j + 1];
+  return (a * (1 - fx) + b * fx) * (1 - fz) + (c * (1 - fx) + d * fx) * fz;
+};
+const roadMesh = (() => {
+  if (!ROADS.length) return null;
+  const P = [], R = [], Q = [], I = [], fr = [];
+  for (let ri = 0; ri < ROADS.length; ri++) {
+    const r = ROADS[ri], p = r.p, n = p.length / 4; if (n < 2) continue;
+    for (const part of r.sw > 0 ? [1, 0] : [0]) {
+      const hw = r.w / 2 + (part ? r.sw : 0), off = part ? 0.12 : 0.18 + (7 - r.k) * 0.025;
+      let s = 0;
+      for (let i = 0; i < n; i++) {
+        const u = p[i * 4], v = p[i * 4 + 1], yc = p[i * 4 + 2], jd = p[i * 4 + 3];
+        const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
+        let tx = p[b * 4] - p[a * 4], tz = p[b * 4 + 1] - p[a * 4 + 1]; const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+        if (i) s += Math.hypot(u - p[i * 4 - 4], v - p[i * 4 - 3]);
+        const nx = -tz, nz = tx, bridge = yc > hBil(u, v) + 1.5;
+        for (const sg of [-1, 1]) {
+          const x = u + nx * hw * sg, z = v + nz * hw * sg;
+          P.push(x, (bridge ? yc : Math.max(hBil(x, z), yc - 0.5)) + off, z); R.push(-hw * sg, s, jd, part); Q.push(r.w, r.ln, r.ow, r.k);
+        }
+        const v0 = P.length / 3 - 2;
+        if (i) { I.push(v0 - 2, v0 - 1, v0, v0 - 1, v0 + 1, v0); fr.push(ri, ri); }
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); g.setAttribute("aR", new THREE.Float32BufferAttribute(R, 4)); g.setAttribute("aQ", new THREE.Float32BufferAttribute(Q, 4));
+  g.setIndex(I); g.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+  mat.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute vec4 aR; attribute vec4 aQ; varying vec4 vR; varying vec4 vQ;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvR = aR; vQ = aQ;");
+    sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>
+      varying vec4 vR; varying vec4 vQ;
+      float band(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }`)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+      {
+        float lat = vR.x, s = vR.y, jd = vR.z, w = vQ.x, ln = vQ.y, ow = vQ.z, k = vQ.w, hw = w * 0.5, al = abs(lat);
+        float fl = fwidth(lat) + 1e-4, fsw = fwidth(s) + 1e-4;
+        float det = 1.0 - smoothstep(0.12, 0.45, fl);
+        float nz = fract(sin(dot(floor(vec2(lat, s) * 3.0), vec2(12.9898, 78.233))) * 43758.5453);
+        vec3 c;
+        if (vR.w > 0.5) {   // 보도: 0.6 m 블록, 차도 쪽 연석
+          c = vec3(0.64, 0.62, 0.58) * (0.96 + 0.05 * nz);
+          float joint = max(1.0 - smoothstep(0.0, 0.04 + fsw, abs(fract(s / 0.6) - 0.5) - 0.46), 1.0 - smoothstep(0.0, 0.04 + fl, abs(fract(lat / 0.6) - 0.5) - 0.46));
+          c *= 1.0 - 0.1 * joint * det;
+          if (al < hw + 0.25) c = vec3(0.8, 0.79, 0.76);
+        } else {
+          c = (k > 6.5 ? vec3(0.44, 0.39, 0.31) : vec3(0.2, 0.205, 0.215)) * (0.92 + 0.12 * nz);
+          if (k < 6.5) {
+            float white = 0.0, yellow = 0.0, jf = smoothstep(hw * 1.2 + 1.0, hw * 1.2 + 2.0, jd);
+            if (k < 4.5) white += band(al, hw - 0.45, hw - 0.3, fl);                    // 길 가장자리 선
+            float lw = (w - (k < 4.5 ? 1.0 : 0.3)) / ln, dash = step(fract(s / 15.0), 0.4);
+            if (ow < 0.5 && ln >= 2.0 && k < 5.5) {
+              if (k < 4.5) yellow += band(al, 0.1, 0.25, fl);                          // 중앙선 (황색 실선 두 줄)
+              else yellow += band(al, -1.0, 0.075, fl) * step(fract(s / 8.0), 0.5);    // 마을길: 황색 점선
+              float nd = floor(ln * 0.5);
+              for (int i = 1; i < 4; i++) { float fi = float(i); if (fi >= nd) break; white += band(al, fi * lw - 0.07, fi * lw + 0.07, fl) * dash; }
+            } else if (ow > 0.5 && ln >= 2.0) {
+              for (int i = 1; i < 5; i++) { float fi = float(i); if (fi >= ln) break; float x = -ln * lw * 0.5 + fi * lw; white += band(lat, x - 0.07, x + 0.07, fl) * dash; }
+            }
+            white *= jf; yellow *= jf;
+            if (k < 5.5 && w >= 5.0) {   // 교차점 앞 횡단보도 (0.45 m 띠)
+              float z0 = hw * 1.2 + 0.6;
+              white = max(white, band(jd, z0, z0 + 3.5, fsw) * step(0.5, fract(lat / 0.9)) * step(al, hw - 0.4));
+            }
+            c = mix(c, vec3(0.86, 0.86, 0.84), clamp(white, 0.0, 1.0) * det);
+            c = mix(c, vec3(0.9, 0.66, 0.15), clamp(yellow, 0.0, 1.0) * det);
+          }
+        }
+        diffuseColor.rgb = c;
+      }`);
+  };
+  const m = new THREE.Mesh(g, mat);
+  m.receiveShadow = true; m.name = "도로"; m.userData = { name: "도로", kind: "도로", fr: Uint32Array.from(fr) }; scene.add(m);
   return m;
 })();
 
@@ -634,6 +864,7 @@ function applyLight() {
   scene.background = bg;
   document.body.classList.toggle("night", day < 0.35);
   TMAT.win.emissiveIntensity = day < 0.5 ? 1.4 * (1 - day * 2) : 0;
+  BU.uNight.value = 1 - smooth(0.15, 0.6, day);
   U.uTint.value.set(...se.tint); U.uSat.value = se.sat; U.uSnow.value = se.snow;
   const hh = Math.floor(S.minute / 60), mm = S.minute % 60;
   $("clock").textContent = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
@@ -725,6 +956,7 @@ function setUnder(on) {
   wallMat.transparent = on; wallMat.opacity = on ? 0.35 : 1; wallMat.depthWrite = !on; wallMat.needsUpdate = true;
   // 지하 보기 중에는 나무를 숨기고 라이닝을 밝은 색으로 (나무가 지형 위를 덮어 라이닝이 안 보였음)
   for (const m of TREES.meshes) m.visible = S.tree && !on;
+  if (roadMesh) roadMesh.visible = !on;
   if (bldgMesh) { const bm = bldgMesh.material; bm.transparent = on; bm.opacity = on ? 0.22 : 1; bm.depthWrite = !on; bm.needsUpdate = true; }
   for (const m of structMeshes) if (m.userData.kind === "터널") { m.material.emissive.copy(on ? srgb(0.35, 0.30, 0.18) : srgb(0, 0, 0)); m.renderOrder = on ? 2 : 0;
     m.material.transparent = on; m.material.opacity = on ? 0.45 : 1; m.material.depthWrite = !on; m.material.needsUpdate = true; }
@@ -770,7 +1002,7 @@ function pick(e) {
   const r = canvas.getBoundingClientRect();
   mouse.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(mouse, camera);
-  const objs = [...(S.plan ? structMeshes.filter(m => S.under || m.userData.kind !== "터널") : []), ...(S.under ? [] : [terrain, ...(bldgMesh ? [bldgMesh] : [])])];
+  const objs = [...(S.plan ? structMeshes.filter(m => S.under || m.userData.kind !== "터널") : []), ...(S.under ? [] : [terrain, ...(bldgMesh ? [bldgMesh] : []), ...(roadMesh ? [roadMesh] : [])])];
   return ray.intersectObjects(objs, false)[0];
 }
 canvas.addEventListener("click", e => {
@@ -782,6 +1014,7 @@ canvas.addEventListener("click", e => {
   const el = p.y + meta.Y0;
   let h = "";
   if (hit.object === terrain) h = `<b>${meta.planSame ? "지형 (SRTM 30 m)" : S.plan ? "계획 지형" : "드론 점군 지형"}</b><br>EL ${fmt(el, 2)} m`;
+  else if (hit.object === roadMesh) { const r = ROADS[roadMesh.userData.fr[hit.faceIndex]]; h = `<b>${r.nm || "도로"}</b> <span style="color:#5f5a52">OSM</span><br>차도 폭 약 ${fmt(r.w, 1)} m · ${r.ln}차로${r.ow ? " · 일방" : ""}${r.sw ? ` · 보도 ${fmt(r.sw, 1)} m` : ""}`; }
   else if (hit.object === bldgMesh) { const b = BLDG[bldgMesh.userData.fb[hit.faceIndex]]; h = `<b>${b.n || "건물"}</b> <span style="color:#5f5a52">${b.u || ""}</span><br>높이 ${fmt(b.h, 1)} m${b.f ? ` · 지상 ${b.f}층` : ""}<br>지붕 EL ${fmt(b.b + 0.3 + b.h + meta.Y0, 1)} m`; }
   else h = `<b>${hit.object.userData.name}</b> <span style="color:#5f5a52">${KIND_TXT[hit.object.userData.kind] || hit.object.userData.kind || ""}</span><br>EL ${fmt(el, 2)} m (BIM 가표고 −100 m 적용)`;
   h += `<br><span class="num">${staTxt(sta)} 부근 · ${side}</span><br>F.L ${fmt(TRK.y[i] + meta.Y0, 2)} m (실제 EL)`;
@@ -808,6 +1041,7 @@ function infoHtml() {
     <tr><td>건물</td><td>${fmt(meta.bldg || 0, 0)}동. ${meta.src.bldg}. 바닥은 둘레 지형 가장 낮은 곳</td></tr>
     <tr><td>나무</td><td>${fmt(meta.trees, 0)}그루. ${meta.src.trees}</td></tr>
     ${meta.water ? `<tr><td>물</td><td>${meta.water.src}, ${fmt(meta.water.m2, 0)} m². 실제 물길·수위와 다를 수 있음</td></tr>` : ""}
+    ${meta.roads ? `<tr><td>도로</td><td>${fmt(meta.roads.km, 1)} km. ${meta.src.roads}</td></tr>` : ""}
     <tr><td>구조물</td><td>${meta.src.bim.join(", ")}. Revit 모델을 0.2~0.3 m 격자로 줄임. 가시설(흙막이·버팀보)은 공사 중 임시라 뺌</td></tr>
     <tr><td>터널 라이닝</td><td>${meta.lining.src}. 선형·계획고를 따라 3 m 간격으로 이어 그리고 바닥·통로를 붙임</td></tr>
     <tr><td>궤도</td><td>${meta.src.track}. ${meta.sec ? meta.sec.src : ""}</td></tr>
