@@ -34,7 +34,7 @@ const SEASONS = [
   { name: "겨울", day: 356, tint: [0.96, 0.96, 1.0], sat: 0.55, snow: 0.85 },
 ];
 
-const S = { season: [2, 2, 3, 3, 0, 0, 1, 1, 1, 2, 2, 3][new Date().getMonth()], minute: 870, play: false, plan: true, under: false, tree: true, label: true,
+const S = { season: [3, 3, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3][new Date().getMonth()], minute: 870, play: false, plan: true, under: false, tree: true, label: true,
   run: true, spd: 1, kmh: 150, trainS: -200, follow: false, lastT: 0 };
 
 // ───────────────────────── 불러오기
@@ -158,16 +158,26 @@ const NRM = { now: normalsOf(hNow), plan: tGeo.attributes.normal.array.slice() }
 const ortho = await new THREE.TextureLoader().loadAsync(BASE + "ortho.jpg" + VQ);
 ortho.colorSpace = THREE.SRGBColorSpace;
 ortho.anisotropy = renderer.capabilities.getMaxAnisotropy();
-const U = { uTint: { value: new THREE.Vector3(1, 1, 1) }, uSat: { value: 1 }, uSnow: { value: 0 } };
+const U = { uTint: { value: new THREE.Vector3(1, 1, 1) }, uSat: { value: 1 }, uSnow: { value: 0 },
+  uLU: { value: null }, uLUB: { value: new THREE.Vector2(half, hv) }, uPad: { value: new THREE.Vector4(0, 0, 0, 0) }, uFld: { value: new THREE.Vector4(0, 0, 0, 0) } };
+// 논·밭 (수치지도 경지 경계·기호, tools/diorama_landuse_okj.py): 1 m 칸 R = 논, G = 밭. 계절마다 색을 바꿈
+if (meta.landuse) { const t = await new THREE.TextureLoader().loadAsync(BASE + "landuse.png" + VQ).catch(() => null); if (t) { t.flipY = false; t.colorSpace = THREE.NoColorSpace; U.uLU.value = t; } }
+// 계절별 논·밭 색 (r, g, b, 섞는 정도): 봄 = 갈아엎은 흙, 여름 = 벼·작물 초록, 가을 = 누런 벼, 겨울 = 그루터기 (눈은 따로)
+const LU_C = { pad: [[0.40, 0.33, 0.24, 0.45], [0.30, 0.47, 0.16, 0.6], [0.78, 0.63, 0.27, 0.55], [0.52, 0.45, 0.35, 0.35]],
+  fld: [[0.46, 0.38, 0.28, 0.3], [0.34, 0.48, 0.20, 0.4], [0.62, 0.52, 0.30, 0.3], [0.55, 0.50, 0.42, 0.25]] };
 const tMat = new THREE.MeshStandardMaterial({ map: ortho, roughness: 0.96, metalness: 0 });
 tMat.onBeforeCompile = sh => {
   Object.assign(sh.uniforms, U);
-  sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vObjN;")
-    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvObjN = normal;");
-  sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vObjN;\nuniform vec3 uTint; uniform float uSat; uniform float uSnow;")
+  sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vObjN; varying vec2 vLW;")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvObjN = normal; vLW = position.xz;");
+  sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vObjN; varying vec2 vLW;\nuniform vec3 uTint; uniform float uSat; uniform float uSnow;" + (U.uLU.value ? "\nuniform sampler2D uLU; uniform vec2 uLUB; uniform vec4 uPad; uniform vec4 uFld;" : ""))
     .replace("#include <map_fragment>", `#include <map_fragment>
       { vec3 c = diffuseColor.rgb; float l = dot(c, vec3(0.299, 0.587, 0.114));
-        c = mix(vec3(l), c, uSat) * uTint;
+        c = mix(vec3(l), c, uSat) * uTint;` + (U.uLU.value ? `
+        { vec2 lu = texture2D(uLU, vec2((vLW.x + uLUB.x) / (2.0 * uLUB.x), (vLW.y + uLUB.y) / (2.0 * uLUB.y))).rg;
+          float d = 0.45 + 1.9 * l;   // 사진 결(밝고 어두움)은 남김
+          c = mix(c, uPad.rgb * d, uPad.a * lu.r);
+          c = mix(c, uFld.rgb * d, uFld.a * lu.g); }` : "") + `
         float up = clamp(vObjN.y, 0.0, 1.0);
         c = mix(c, vec3(0.86, 0.88, 0.92), uSnow * smoothstep(0.55, 0.88, up) * (0.7 + 0.3 * smoothstep(0.0, 0.25, l)));
         diffuseColor.rgb = c; }`);
@@ -782,10 +792,14 @@ const roadMesh = (() => {
     T.forEach((tt, k) => {
       g.addGroup(o, bins[k].length, k); o += bins[k].length;
       const tx = tl.load(BASE + tt.f + VQ); tx.colorSpace = THREE.SRGBColorSpace; tx.flipY = false; tx.anisotropy = renderer.capabilities.getMaxAnisotropy();
-      const mm = mat.clone();
+      const mm = mat.clone(), uRT = { value: tx };
+      mm.userData.swap = orig => {   // 원지형 보기: 차를 지우기 전 원본 사진 (처음 누를 때 받음)
+        if (orig && tt.fo && !mm.userData.txo) { const t2 = tl.load(BASE + tt.fo + VQ); t2.colorSpace = THREE.SRGBColorSpace; t2.flipY = false; t2.anisotropy = tx.anisotropy; mm.userData.txo = t2; }
+        uRT.value = orig && mm.userData.txo ? mm.userData.txo : tx;
+      };
       mm.onBeforeCompile = sh => {
         mat.onBeforeCompile(sh);
-        sh.uniforms.uRT = { value: tx }; sh.uniforms.uRB = { value: new THREE.Vector3(half, tt.v0, tt.v1) };
+        sh.uniforms.uRT = uRT; sh.uniforms.uRB = { value: new THREE.Vector3(half, tt.v0, tt.v1) };
         sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec2 vRW;")
           .replace("#include <begin_vertex>", "#include <begin_vertex>\nvRW = position.xz;");
         sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nuniform sampler2D uRT; uniform vec3 uRB; varying vec2 vRW;")
@@ -804,6 +818,109 @@ const roadMesh = (() => {
   const m = new THREE.Mesh(g, mats);
   m.receiveShadow = true; m.name = "도로"; m.userData = { name: "도로", kind: "도로", fr: Uint32Array.from(frO) }; scene.add(m);
   return m;
+})();
+
+// ───────────────────────── 토지 이용 (tools/diorama_landuse_okj.py): 비닐하우스·담장·논두렁
+//   비닐하우스: 정사영상 흰 줄무늬에서 찾은 동 [u, v, 길이 방향 각, 길이, 폭]. 옆 1.2 m + 반원 지붕, 반투명 비닐, 1 m 간격 활대
+//   담장: 수치지도 담장 선에 높이 1.5 m · 두께 0.2 m. 논두렁: 논 둘레에 폭 0.8 m · 높이 0.3 m
+const LAND = await (async () => {
+  if (!meta.landuse) return null;
+  const J = await fetch(BASE + "landuse.json" + VQ).then(r => r.json()).catch(() => null); if (!J) return null;
+  const grp = new THREE.Group(); grp.name = "토지 이용"; scene.add(grp);
+  const mk = (P, I, A) => { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); if (A) g.setAttribute("aS", new THREE.Float32BufferAttribute(A, 1)); g.setIndex(I); g.computeVertexNormals(); return g; };
+  // 비닐하우스
+  const GP = [], GI = [], GS = [], FP = [], FI = [];
+  const prof = w => { const r = w / 2, side = 1.2, top = w >= 7 ? 3.3 : 2.9, pts = [[-r, 0], [-r, side]]; for (let k = 1; k < 10; k++) { const a = Math.PI * k / 10; pts.push([-r * Math.cos(a), side + (top - side) * Math.sin(a)]); } pts.push([r, side], [r, 0]); return pts; };
+  for (const [u, v, an, ln, wd] of J.gh) {
+    const tx = Math.cos(an), tz = Math.sin(an), nx = -tz, nz = tx, pr = prof(wd);
+    const y0 = Math.min(hBil(u - tx * ln / 2, v - tz * ln / 2), hBil(u + tx * ln / 2, v + tz * ln / 2), hBil(u, v)) + 0.05;
+    const nS = Math.max(2, Math.round(ln / 4) + 1), b0 = GP.length / 3;
+    for (let k = 0; k < nS; k++) {
+      const a = -ln / 2 + ln * k / (nS - 1);
+      for (const [x, y] of pr) { GP.push(u + tx * a + nx * x, y0 + y, v + tz * a + nz * x); GS.push(a); }
+      if (k) { const o = b0 + (k - 1) * pr.length, o2 = o + pr.length; for (let q = 0; q < pr.length - 1; q++) GI.push(o + q, o2 + q, o + q + 1, o + q + 1, o2 + q, o2 + q + 1); }
+    }
+    for (const a of [-ln / 2, ln / 2]) {   // 양 끝 막음 (부채꼴)
+      const c0 = FP.length / 3; FP.push(u + tx * a, y0 + 1.2, v + tz * a);
+      for (const [x, y] of pr) FP.push(u + tx * a + nx * x, y0 + y, v + tz * a + nz * x);
+      for (let q = 0; q < pr.length - 1; q++) FI.push(c0, c0 + 1 + q, c0 + 2 + q);
+    }
+  }
+  const ghMat = new THREE.MeshStandardMaterial({ color: srgb(0.95, 0.97, 0.97), emissive: srgb(0.12, 0.13, 0.13), roughness: 0.3, metalness: 0, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false });
+  ghMat.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute float aS; varying float vS;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvS = aS;");
+    sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying float vS;")
+      .replace("#include <color_fragment>", `#include <color_fragment>
+      { float fw = fwidth(vS) + 1e-4, rib = 1.0 - smoothstep(0.0, 0.05 + fw, abs(fract(vS) - 0.5) - 0.42);   // 1 m 간격 활대
+        diffuseColor.rgb *= 1.0 - 0.28 * rib * (1.0 - smoothstep(0.2, 0.5, fw)); }`);
+  };
+  const ghEnd = new THREE.MeshStandardMaterial({ color: srgb(0.88, 0.9, 0.9), roughness: 0.35, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false });
+  if (GI.length) {
+    const m1 = new THREE.Mesh(mk(GP, GI, GS), ghMat), m2 = new THREE.Mesh(mk(FP, FI), ghEnd);
+    for (const m of [m1, m2]) { m.castShadow = true; m.receiveShadow = true; m.renderOrder = 2; m.userData = { name: "비닐하우스", kind: "하우스" }; grp.add(m); }
+  }
+  // 담장
+  const WP = [], WI = [];
+  const quad = (a, b, c, d) => { const o = WP.length / 3; WP.push(...a, ...b, ...c, ...d); WI.push(o, o + 1, o + 2, o, o + 2, o + 3); };
+  for (const f of J.wall) {
+    for (let i = 0; i + 3 < f.length; i += 2) {
+      const u0 = f[i], v0 = f[i + 1], u1 = f[i + 2], v1 = f[i + 3], L_ = Math.hypot(u1 - u0, v1 - v0); if (L_ < 0.05) continue;
+      const nx = -(v1 - v0) / L_ * 0.1, nz = (u1 - u0) / L_ * 0.1, h0 = hBil(u0, v0) - 0.1, h1 = hBil(u1, v1) - 0.1, H = 1.6;
+      quad([u0 + nx, h0, v0 + nz], [u1 + nx, h1, v1 + nz], [u1 + nx, h1 + H, v1 + nz], [u0 + nx, h0 + H, v0 + nz]);
+      quad([u1 - nx, h1, v1 - nz], [u0 - nx, h0, v0 - nz], [u0 - nx, h0 + H, v0 - nz], [u1 - nx, h1 + H, v1 - nz]);
+      quad([u0 + nx, h0 + H, v0 + nz], [u1 + nx, h1 + H, v1 + nz], [u1 - nx, h1 + H, v1 - nz], [u0 - nx, h0 + H, v0 - nz]);
+    }
+  }
+  if (WI.length) { const m = new THREE.Mesh(mk(WP, WI), new THREE.MeshStandardMaterial({ color: srgb(0.7, 0.68, 0.64), roughness: 0.95, side: THREE.DoubleSide })); m.castShadow = m.receiveShadow = true; m.userData = { name: "담장", kind: "담장" }; grp.add(m); }
+  // 논두렁 (단면 삼각형)
+  const LP = [], LI = [];
+  for (const f of J.levee) {
+    const n = f.length / 2; if (n < 2) continue; const b0 = LP.length / 3;
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1); let tx = f[b * 2] - f[a * 2], tz = f[b * 2 + 1] - f[a * 2 + 1]; const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+      const u = f[i * 2], v = f[i * 2 + 1], y = hBil(u, v);
+      LP.push(u - tz * 0.4, y - 0.05, v + tx * 0.4, u, y + 0.3, v, u + tz * 0.4, y - 0.05, v - tx * 0.4);
+      if (i) { const o = b0 + (i - 1) * 3, o2 = o + 3; LI.push(o, o2, o + 1, o + 1, o2, o2 + 1, o + 1, o2 + 1, o + 2, o + 2, o2 + 1, o2 + 2); }
+    }
+  }
+  const lvMat = new THREE.MeshStandardMaterial({ color: srgb(0.42, 0.47, 0.3), roughness: 1, side: THREE.DoubleSide });
+  if (LI.length) { const m = new THREE.Mesh(mk(LP, LI), lvMat); m.receiveShadow = true; m.userData = { name: "논두렁", kind: "논" }; grp.add(m); }
+  const LV_C = [[0.47, 0.44, 0.32], [0.4, 0.48, 0.28], [0.56, 0.52, 0.34], [0.8, 0.82, 0.84]];
+  return { grp, season: i => lvMat.color.copy(srgb(...LV_C[i])), n: J.gh.length };
+})();
+
+// ───────────────────────── 차 (tools/diorama_roadphoto_okj.py 가 노면 사진에서 찾은 자리·방향·색, 사진에서는 지움)
+//   길이로 승용차(~5.2 m)·승합·SUV(~6.5 m)·트럭·버스로 나눈 단순 모형. 지붕은 사진 색, 옆 유리창은 어둡게
+const CARS3D = await (async () => {
+  if (!meta.cars) return null;
+  const C = await fetch(BASE + "cars.json" + VQ).then(r => r.json()).catch(() => null); if (!C || !C.length) return null;
+  const box = (x0, x1, y0, y1, z0, z1, side, top) => {   // 길이 x(-0.5~0.5), 높이 y(0~1), 폭 z(-0.5~0.5). 옆면 밝기 side, 윗면 top
+    const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0); g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+    const col = []; const n = g.attributes.normal.array; for (let i = 0; i < n.length; i += 3) { const c = n[i + 1] > 0.5 ? top : side; col.push(c, c, c); }
+    g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3)); return g;
+  };
+  const merge = gs => { const P = [], N = [], Cc = []; for (const g of gs) { const ng = g.toNonIndexed(); P.push(...ng.attributes.position.array); N.push(...ng.attributes.normal.array); Cc.push(...ng.attributes.color.array); } const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(N, 3)); g.setAttribute("color", new THREE.Float32BufferAttribute(Cc, 3)); return g; };
+  const G = [
+    merge([box(-0.5, 0.5, 0.12, 0.6, -0.5, 0.5, 1, 1), box(-0.3, 0.2, 0.6, 1.0, -0.44, 0.44, 0.18, 1)]),             // 승용차
+    merge([box(-0.5, 0.5, 0.1, 0.55, -0.5, 0.5, 1, 1), box(-0.42, 0.35, 0.55, 1.0, -0.46, 0.46, 0.2, 1)]),            // 승합·SUV
+    merge([box(0.28, 0.5, 0.08, 0.8, -0.5, 0.5, 0.85, 1), box(0.3, 0.5, 0.5, 0.75, -0.48, 0.48, 0.2, 0.9), box(-0.5, 0.25, 0.08, 1.0, -0.5, 0.5, 1, 1)]),   // 트럭·버스
+  ];
+  const HGT = [1.45, 1.9, 3.0], cls = c => c[4] < 5.2 ? 0 : c[4] < 6.5 ? 1 : 2;
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.2 });
+  const grp = new THREE.Group(); grp.name = "차";
+  const o = new THREE.Object3D(), col = new THREE.Color();
+  for (let k = 0; k < 3; k++) {
+    const L_ = C.filter(c => cls(c) === k); if (!L_.length) continue;
+    const im = new THREE.InstancedMesh(G[k], mat, L_.length);
+    L_.forEach((c, i) => {
+      const [u, v, yc, an, ln, wd, r, g, b] = c, yg = hBil(u, v), y = (yc > yg + 1.5 ? yc : Math.max(yg, yc - 0.5)) + 0.2;
+      o.position.set(u, y, v); o.rotation.set(0, -an, 0); o.scale.set(k === 0 ? clamp(ln, 3.8, 5.2) : ln, HGT[k], clamp(wd, 1.7, k === 2 ? 2.5 : 2.0)); o.updateMatrix();
+      im.setMatrixAt(i, o.matrix); im.setColorAt(i, col.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace));
+    });
+    im.castShadow = true; im.receiveShadow = true; im.userData = { name: "차", kind: "차" }; grp.add(im);
+  }
+  scene.add(grp);
+  return { grp, n: C.length };
 })();
 
 // ───────────────────────── 나무 (점군에서 찾은 위치·높이·수관폭). 형상은 trees.js
@@ -945,6 +1062,9 @@ function applyLight() {
   TMAT.win.emissiveIntensity = day < 0.5 ? 1.4 * (1 - day * 2) : 0;
   BU.uNight.value = 1 - smooth(0.15, 0.6, day);
   U.uTint.value.set(...se.tint); U.uSat.value = se.sat; U.uSnow.value = se.snow;
+  U.uPad.value.set(...LU_C.pad[S.season]); U.uFld.value.set(...LU_C.fld[S.season]);
+  if (S.orig) { U.uPad.value.w = 0; U.uFld.value.w = 0; }
+  if (LAND) LAND.season(S.season);
   const hh = Math.floor(S.minute / 60), mm = S.minute % 60;
   $("clock").textContent = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
   $("tslider").value = S.minute;
@@ -1046,6 +1166,17 @@ $("t-plan").onclick = () => setPlan(!S.plan);
 $("t-under").onclick = () => { if (SIM) SIM.under0 = !S.under; setUnder(!S.under); };   // 시뮬 중에 누르면 끝난 뒤에도 그 상태
 $("t-tree").onclick = () => { S.tree = !S.tree; $("t-tree").classList.toggle("on", S.tree); for (const m of TREES.meshes) m.visible = S.tree && !S.under; };
 $("t-label").onclick = () => { S.label = !S.label; $("t-label").classList.toggle("on", S.label); };
+// 원지형 보기 (이전 버전): 지도 사진 그대로. 노면 사진은 차 지우기 전 원본, 이번에 넣은 3D 차·하우스·담장·논두렁·논밭 계절 색은 끔
+if (LAND || CARS3D) {
+  $("t-orig").hidden = false;
+  $("t-orig").onclick = () => {
+    S.orig = !S.orig; $("t-orig").classList.toggle("on", S.orig);
+    if (LAND) LAND.grp.visible = !S.orig;
+    if (CARS3D) CARS3D.grp.visible = !S.orig;
+    if (roadMesh && Array.isArray(roadMesh.material)) for (const mm of roadMesh.material) mm.userData.swap && mm.userData.swap(S.orig);
+    applyLight();
+  };
+}
 for (const b of document.querySelectorAll("#time [data-s]")) b.onclick = () => setSeason(+b.dataset.s);
 $("tslider").oninput = e => { S.minute = +e.target.value; applyLight(); };
 const togglePlay = () => { S.play = !S.play; $("t-play").classList.toggle("on", S.play); $("t-play").textContent = S.play ? "멈춤" : "재생"; };
@@ -1082,7 +1213,7 @@ function pick(e) {
   const r = canvas.getBoundingClientRect();
   mouse.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(mouse, camera);
-  const objs = [...(S.plan ? structMeshes.filter(m => S.under || m.userData.kind !== "터널") : []), ...(S.under ? [] : [terrain, ...(bldgMesh ? [bldgMesh] : []), ...(roadMesh ? [roadMesh] : []), ...(vwMesh ? [vwMesh] : [])])];
+  const objs = [...(S.plan ? structMeshes.filter(m => S.under || m.userData.kind !== "터널") : []), ...(S.under ? [] : [terrain, ...(bldgMesh ? [bldgMesh] : []), ...(roadMesh ? [roadMesh] : []), ...(vwMesh ? [vwMesh] : []), ...(LAND ? LAND.grp.children : []), ...(CARS3D ? CARS3D.grp.children : [])])];
   return ray.intersectObjects(objs, false)[0];
 }
 canvas.addEventListener("click", e => {
@@ -1093,9 +1224,13 @@ canvas.addEventListener("click", e => {
   const side = Math.abs(off) < 0.5 ? "선로 중심" : `중심에서 ${off > 0 ? "오른쪽" : "왼쪽"} ${fmt(Math.abs(off), 1)} m`;
   const el = p.y + meta.Y0;
   let h = "";
-  if (hit.object === terrain) h = `<b>${meta.planSame ? "지형 (SRTM 30 m)" : S.plan ? "계획 지형" : "드론 점군 지형"}</b><br>EL ${fmt(el, 2)} m`;
+  if (hit.object === terrain) h = `<b>${meta.groundTxt ? meta.groundTxt : meta.planSame ? "지형 (SRTM 30 m)" : S.plan ? "계획 지형" : "드론 점군 지형"}</b><br>EL ${fmt(el, 2)} m`;
   else if (hit.object === vwMesh) { const sg = vwMesh.userData.segs.find(q => hit.face.a >= q.v0 && hit.face.a < q.v0 + q.nv); h = `<b>${sg ? sg.k : "건물"}</b> <span style="color:#5f5a52">브이월드 3D 모델</span><br>EL ${fmt(hit.point.y + meta.Y0, 1)} m`; }
   else if (hit.object === roadMesh) { const r = ROADS[roadMesh.userData.fr[hit.faceIndex]]; h = `<b>${r.nm || "도로"}</b> <span style="color:#5f5a52">${meta.roadimg ? "수치지도 · 정사영상 2024" : "OSM"}</span><br>차도 폭 약 ${fmt(r.w, 1)} m · ${r.ln}차로${r.ow ? " · 일방" : ""}${r.sw ? ` · 보도 ${fmt(r.sw, 1)} m` : ""}`; }
+  else if (hit.object.userData.kind === "하우스") h = `<b>비닐하우스</b> <span style="color:#5f5a52">정사영상 2024에서 찾음 · 동 폭·길이 추정</span><br>바닥 EL ${fmt(el, 1)} m`;
+  else if (hit.object.userData.kind === "담장") h = `<b>담장</b> <span style="color:#5f5a52">수치지도 2024 · 높이 1.6 m 가정</span>`;
+  else if (hit.object.userData.kind === "논") h = `<b>논두렁</b> <span style="color:#5f5a52">수치지도 2024 경지 경계</span>`;
+  else if (hit.object.userData.kind === "차") h = `<b>차</b> <span style="color:#5f5a52">정사영상 2024 노면에서 찾은 자리 · 단순 모형</span>`;
   else if (hit.object === bldgMesh) { const b = BLDG[bldgMesh.userData.fb[hit.faceIndex]]; h = `<b>${b.n || "건물"}</b> <span style="color:#5f5a52">${b.u || ""}</span><br>높이 ${fmt(b.h, 1)} m${b.f ? ` · 지상 ${b.f}층` : ""}<br>지붕 EL ${fmt(b.b + 0.3 + b.h + meta.Y0, 1)} m`; }
   else h = `<b>${hit.object.userData.name}</b> <span style="color:#5f5a52">${KIND_TXT[hit.object.userData.kind] || hit.object.userData.kind || ""}</span><br>EL ${fmt(el, 2)} m (BIM 가표고 −100 m 적용)`;
   h += `<br><span class="num">${staTxt(sta)} 부근 · ${side}</span><br>F.L ${fmt(TRK.y[i] + meta.Y0, 2)} m (실제 EL)`;
@@ -1134,6 +1269,8 @@ function infoHtml() {
     <tr><td>도로</td><td>${meta.src.roads || "없음"}. 국도·지방도는 아스팔트색과 차선, 마을길은 콘크리트색, 농로는 흙색으로 칠함</td></tr>
     <tr><td>계획 지형</td><td>${meta.src.plan}. 현재 지형과 1 m 넘게 다른 곳만 깎기·쌓기로 봄. 터널 구간 위 산은 현재 지형 그대로</td></tr>
     <tr><td>영상</td><td>${meta.src.ortho}. 계절 색은 영상에 색을 입힌 것</td></tr>
+    ${meta.landuse ? `<tr><td>논·밭·하우스</td><td>논 ${fmt(meta.landuse.paddy, 0)}필지 · 밭 ${fmt(meta.landuse.field, 0)}필지 (계절마다 색 바꿈), 논두렁 ${fmt(meta.landuse.leveeKm, 1)} km, 담장 ${fmt(meta.landuse.wallKm, 1)} km, 비닐하우스 ${fmt(meta.landuse.gh, 0)}동 (${fmt(meta.landuse.ghM2, 0)} m²). ${meta.landuse.src}. 어두운 색 하우스 일부는 못 찾음</td></tr>` : ""}
+    ${meta.cars ? `<tr><td>차</td><td>${fmt(meta.cars.n, 0)}대. ${meta.cars.src}. 노면 사진에 일부 차가 남고, 차 아닌 그늘이 차로 잡힌 곳도 있음</td></tr>` : ""}
     <tr><td>나무</td><td>${fmt(meta.trees, 0)}그루. ${meta.src.trees}. 침엽·활엽은 높이와 수관폭 비율로 나눈 추정. 카메라에서 280 m 안(최대 5,000그루)은 가지·잎 다발로 자세히, 900 m 안은 잎 다발 수를 줄이고, 그 밖은 더 줄인 같은 모양. 겨울 활엽수는 잎 없는 가지. 완공 모습에서는 깎기·쌓기·구조물 자리 나무를 뺌</td></tr>
     <tr><td>구조물</td><td>${meta.src.bim.join(", ")}. Revit 모델을 0.2~0.25 m 격자로 줄임. 강연선·배수관 등 속 부재는 뺌</td></tr>
     <tr><td>터널 라이닝</td><td>${meta.lining ? meta.lining.src : ""}. 이 단면을 선형·계획고를 따라 3 m 간격으로 이어 그림 (BIM 라이닝을 줄이면 단면이 우글거려 쓰지 않음). 갱구부는 BIM. 갱구에서 지형이 이 단면 안에 들어오는 칸은 비워 터널 입구를 뚫음</td></tr>
@@ -1145,7 +1282,8 @@ function infoHtml() {
   <h3>보기</h3>
   <ul>
     <li>완공 모습: 끄면 ${meta.planSame ? "지형·건물만" : "드론 점군 지형만"} 보입니다.</li>
-    <li>지하 보기: 지형을 비춰 터널 라이닝과 열차를 봅니다.</li>
+    <li>지하 보기: 지형을 비춰 터널 라이닝과 열차를 봅니다.</li>${LAND || CARS3D ? `
+    <li>원지형 보기: 이전 버전 화면. 지도 사진 그대로 보고(노면 사진 속 차 포함), 3D 차·비닐하우스·담장·논두렁·논밭 계절 색을 끕니다.</li>` : ""}
     <li>지형·부재를 누르면 EL·측점·선로 중심에서 떨어진 거리가 나옵니다.</li>
     <li>스페이스바 열차 운행, T 하루 재생, Esc 따라가기 끝.</li>
     <li>옆면 흙색은 깊이에 따라 칠한 표현이며 지층 조사 결과가 아닙니다.</li>
