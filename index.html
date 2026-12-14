@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>옥정-포천 광역철도 3공구 · 구간 모형</title>
+<meta name="description" content="옥정-포천 광역철도 3공구 9km260~15km090 지하 구간을 위성영상 지형, 건물, 정거장·환기구 BIM, 복선 터널로 만든 3D 구간 모형. 계절·시각을 바꾸고 전동차 주행 시뮬레이션을 추적·항공·운전실 시점으로 봅니다.">
+<style>
+  :root {
+    --bg: #ebe8e2; --panel: #fbfaf8; --line: #d9d5cc; --ink: #23211d; --sub: #5f5a52;
+    --acc: #7a3b2e; --acc-ink: #fff; --ok: #2f6b3a;
+    font-family: Pretendard, "Pretendard Variable", "Malgun Gothic", system-ui, sans-serif;
+    font-size: 13px; color: var(--ink); word-break: keep-all;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
+  #c { position: fixed; inset: 0; display: block; width: 100%; height: 100%; outline: none; }
+  .pn { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 5px 10px; border-radius: 6px; white-space: nowrap; }
+  button:hover { background: #ece8e0; }
+  button.on { background: var(--acc); color: var(--acc-ink); }
+  button:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  #ttl { left: 12px; top: 12px; padding: 8px 12px; }
+  #ttl b { font-size: 17px; letter-spacing: -0.2px; }
+  #ttl div { color: var(--sub); font-size: 12px; margin-top: 2px; }
+
+  #tog { left: 12px; top: 78px; padding: 4px; display: flex; flex-direction: column; gap: 2px; }
+  #tog button { text-align: left; }
+
+  #time { left: 50%; top: 12px; transform: translateX(-50%); padding: 4px; display: flex; align-items: center; gap: 4px; }
+  #time .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+  #clock { min-width: 44px; text-align: center; font-weight: 600; }
+  #tslider { width: 220px; accent-color: var(--acc); }
+
+  #info-b { right: 12px; top: 12px; padding: 4px; }
+  #views { left: 50%; bottom: 12px; transform: translateX(-50%); padding: 4px; display: flex; gap: 2px; max-width: calc(100% - 300px); overflow-x: auto; }
+  #train { left: 12px; bottom: 12px; padding: 4px; display: flex; gap: 2px; align-items: center; }
+  #snap { right: 12px; bottom: 12px; padding: 4px; }
+
+  #scale { position: fixed; left: 12px; bottom: 56px; font-size: 11px; color: var(--sub); }
+  #scale i { display: block; height: 6px; border: 2px solid var(--ink); border-top: 0; margin-top: 2px; }
+  #compass { right: 12px; top: 56px; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; }
+
+  #tip { position: fixed; pointer-events: none; padding: 6px 9px; background: rgba(251, 250, 248, .97); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; display: none; max-width: 300px; line-height: 1.45; }
+  .lab { position: fixed; transform: translate(-50%, -100%); padding: 2px 7px; background: rgba(251, 250, 248, .94); border: 1px solid #b9b2a5; border-radius: 4px; font-size: 12px; white-space: nowrap; pointer-events: none; }
+  .lab span { color: var(--sub); margin-left: 4px; }
+
+  #info { right: 12px; top: 104px; width: 360px; max-height: calc(100% - 170px); overflow: auto; padding: 14px 16px; display: none; line-height: 1.6; }
+  #info h2 { font-size: 15px; margin: 0 0 6px; }
+  #info h3 { font-size: 13px; margin: 14px 0 4px; }
+  #info p, #info li { margin: 0 0 6px; color: #3a362f; }
+  #info ul { padding-left: 16px; margin: 0; }
+  #info table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  #info td { border-top: 1px solid var(--line); padding: 3px 4px; vertical-align: top; }
+  #info td:first-child { color: var(--sub); white-space: nowrap; }
+  #info .warn { border: 1px solid #c9b89a; background: #f6f0e4; padding: 6px 8px; border-radius: 6px; font-size: 12px; }
+
+  #load { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); z-index: 9; }
+  #load div { color: var(--sub); }
+  #sim { left: 50%; top: 56px; transform: translateX(-50%); padding: 4px; display: none; gap: 2px; align-items: center; z-index: 6; }
+  #sim.on { display: flex; }
+  #sim .sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+  #simhud { position: fixed; left: 12px; bottom: 96px; z-index: 6; background: rgba(35,33,29,.82); color: #f4f1ea; border-radius: 6px; padding: 5px 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; word-break: keep-all; pointer-events: none; }
+  #simhud:empty { display: none; }
+  #simhud b { color: #f0c9a8; margin-right: 6px; }
+  #simcap { position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%); z-index: 6; background: rgba(35,33,29,.86); color: #fff; border-radius: 8px; padding: 10px 18px; display: none; text-align: center; word-break: keep-all; }
+  #simcap.on { display: block; }
+  #simcap b { display: block; font-size: 20px; } #simcap span { font-size: 13px; color: #e6dfd2; font-variant-numeric: tabular-nums; }
+  #cab { position: fixed; inset: 0; z-index: 4; pointer-events: none; display: none; }
+  #cab.on { display: block; }
+  #cab svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #cab .dash { position: absolute; left: 50%; bottom: 3.5%; transform: translateX(-50%); display: flex; gap: 12px; color: #e8e4dc; font-variant-numeric: tabular-nums; word-break: keep-all; }
+  #cab .scr { background: #15130f; border: 1px solid #3a352d; border-radius: 4px; padding: 6px 12px; min-width: 140px; }
+  #cab .k { font-size: 11px; color: #b9ab95; } #cab .v { font-size: 17px; font-weight: 600; } #cab .v small { font-size: 11px; margin-left: 2px; color: #b9ab95; }
+  #cab .bar { height: 4px; background: #2b2720; margin-top: 4px; border-radius: 2px; } #cab .bar i { display: block; height: 100%; background: #d98b4f; border-radius: 2px; }
+  #hint { position: fixed; left: 50%; bottom: 56px; transform: translateX(-50%); font-size: 12px; color: var(--sub); background: rgba(251,250,248,.85); padding: 3px 10px; border-radius: 12px; }
+  body.night #scale, body.night #hint { color: #cfd4dc; background: none; }
+  body.night #scale i { border-color: #cfd4dc; }
+  @media (max-width: 760px) {
+    #time { top: 70px; } #tslider { width: 120px; } #tog { top: 120px; }
+    #views { max-width: calc(100% - 24px); bottom: 56px; } #train { bottom: 104px; } #hint { display: none; }
+  }
+</style>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
+</head>
+<body>
+<canvas id="c" tabindex="0"></canvas>
+
+<div id="ttl" class="pn"><b>옥정포천 3공구</b><div class="num" id="ttl-sub">구간 모형</div></div>
+
+<div id="tog" class="pn">
+  <button id="t-plan" class="on" title="끄면 드론 점군 지형만 보입니다">완공 모습</button>
+  <button id="t-under" title="지형을 비춰 터널 라이닝을 봅니다">지하 보기</button>
+  <button id="t-tree" class="on">나무</button>
+  <button id="t-label" class="on">이름</button>
+</div>
+
+<div id="time" class="pn">
+  <button data-s="0">봄</button><button data-s="1">여름</button><button data-s="2">가을</button><button data-s="3">겨울</button>
+  <span class="sep"></span>
+  <button id="t-play" title="하루를 2분에 돌림 (T)">재생</button>
+  <span id="clock" class="num">14:30</span>
+  <input id="tslider" type="range" min="0" max="1439" step="1" value="870" aria-label="시각">
+</div>
+
+<div id="info-b" class="pn"><button id="b-info">제작 기준</button></div>
+<button id="compass" class="pn" title="북쪽 (누르면 북쪽이 위로)"><svg width="26" height="26" viewBox="-13 -13 26 26"><g id="needle"><path d="M0-11 5 3 0 0-5 3Z" fill="#7a3b2e"/><path d="M0 11 5 3 0 0-5 3Z" fill="#b5aea2"/></g><text x="0" y="-3" font-size="0"></text></svg></button>
+
+<div id="views" class="pn"></div>
+<div id="sim" class="pn">
+  <button data-cam="chase" title="열차 옆 뒤에서">추적</button><button data-cam="air" title="위에서 내려다봄">항공</button><button data-cam="cab" title="맨 앞 운전실에서 앞을 봄">운전실</button>
+  <span class="sep"></span><button id="sim-pause" title="스페이스바">멈춤</button><button id="sim-voice" class="on" title="정차할 때 구조물 해설을 읽음">음성</button><button id="sim-music" class="on" title="배경음악 (말할 때는 작게)">음악</button><button id="sim-end" title="Esc">끝내기</button>
+</div>
+<div id="simhud"></div>
+<div id="simcap"></div>
+<div id="cab"><svg viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+<path fill="#14120f" fill-rule="evenodd" d="M0 0H1000V600H0Z M120 42 Q500 18 880 42 L968 456 Q500 470 32 456 Z"/>
+<path d="M120 42 Q500 18 880 42 L968 456 Q500 470 32 456 Z" fill="none" stroke="#2e2a23" stroke-width="5"/>
+<path d="M0 456 Q500 440 1000 456 V600 H0Z" fill="#0d0c0a"/>
+<path d="M0 456 Q500 440 1000 456" fill="none" stroke="#3a352d" stroke-width="2"/></svg>
+<div class="dash"><div class="scr"><div class="k">현재 측점</div><div class="v" id="cab-sta">-</div></div>
+<div class="scr"><div class="k">속도</div><div class="v" id="cab-kmh">0<small>km/h</small></div><div class="bar"><i id="cab-bar" style="width:0"></i></div></div>
+<div class="scr"><div class="k">다음 구조물</div><div class="v" id="cab-nx">-</div></div></div></div>
+<div id="train" class="pn">
+  <button id="tr-run" class="on" title="스페이스바">열차 운행</button>
+  <button id="tr-sim" title="구조물마다 서며 해설하는 주행 (Esc 끝내기)">주행 시뮬레이션</button>
+  <button id="tr-spd" class="num" title="열차 속도 배수">1×</button>
+  <span class="num" id="tr-kmh" style="color:var(--sub);padding:0 6px">150 km/h</span>
+</div>
+<div id="snap" class="pn"><button id="b-snap">화면 저장</button></div>
+
+<div id="scale"><span class="num" id="scale-t">100 m</span><i id="scale-i" style="width:80px"></i></div>
+<div id="hint">드래그 회전 · 휠 확대 · 오른쪽 드래그 이동 · 누르면 EL·측점</div>
+<div id="tip"></div>
+<div id="labels"></div>
+
+<div id="info" class="pn"></div>
+<div id="load"><div id="load-t">자료 불러오는 중</div></div>
+
+<script type="module" src="./diorama.js"></script>
+</body>
+</html>
