@@ -1586,12 +1586,17 @@ $("t-under").onclick = () => { if (SIM) SIM.under0 = !S.under; setUnder(!S.under
 $("t-tree").onclick = () => { S.tree = !S.tree; $("t-tree").classList.toggle("on", S.tree); for (const m of TREES.meshes) m.visible = S.tree && !S.under; };
 $("t-label").onclick = () => { S.label = !S.label; $("t-label").classList.toggle("on", S.label); };
 // 원지형 보기 (이전 버전): 지도 사진 그대로. 노면 사진은 차 지우기 전 원본, 이번에 넣은 3D 차·하우스·담장·논두렁·논밭 계절 색은 끔
+// 차 켜기·끄기 (3D 차가 있는 현장만). 끄는 동안에도 차는 계속 달려서 다시 켜면 그 자리
+if (CARS3D && $("t-car")) {
+  S.car = true; $("t-car").hidden = false;
+  $("t-car").onclick = () => { S.car = !S.car; $("t-car").classList.toggle("on", S.car); CARS3D.grp.visible = S.car && !S.orig; };
+}
 if (LAND || CARS3D) {
   $("t-orig").hidden = false;
   $("t-orig").onclick = () => {
     S.orig = !S.orig; $("t-orig").classList.toggle("on", S.orig);
     if (LAND) LAND.grp.visible = !S.orig;
-    if (CARS3D) CARS3D.grp.visible = !S.orig;
+    if (CARS3D) CARS3D.grp.visible = S.car !== false && !S.orig;
     if (roadMesh && Array.isArray(roadMesh.material)) for (const mm of roadMesh.material) mm.userData.swap && mm.userData.swap(S.orig);
     applyLight();
   };
