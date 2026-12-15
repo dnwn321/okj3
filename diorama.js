@@ -975,37 +975,131 @@ const CARS3D = await (async () => {
   // 가까운 도로 찾기: 2 m 마다 점, 10 m 칸으로 묶음
   const grid = new Map(), key = (u, v) => Math.floor(u / 10) + "," + Math.floor(v / 10);
   RD.forEach((R, ri) => { for (let s = 0; s <= R.len; s += 2) { const q = at(R, s), k = key(q.u, q.v); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(ri, s); } });
-  const nearest = (u, v) => {
+  const nearest = (u, v, yc) => {   // yc: 찾은 차 높이. 높이가 2 m 넘게 다른 도로(위 고가·아래 길)는 고르지 않음
     let best = null, bd = 1e9; const gu = Math.floor(u / 10), gv = Math.floor(v / 10);
-    for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) { const L_ = grid.get((gu + a) + "," + (gv + b)); if (!L_) continue; for (let i = 0; i < L_.length; i += 2) { const q = at(RD[L_[i]], L_[i + 1]), d = Math.hypot(q.u - u, q.v - v); if (d < bd) { bd = d; best = [L_[i], L_[i + 1]]; } } }
+    for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) { const L_ = grid.get((gu + a) + "," + (gv + b)); if (!L_) continue; for (let i = 0; i < L_.length; i += 2) { const q = at(RD[L_[i]], L_[i + 1]), d = Math.hypot(q.u - u, q.v - v); if (d < bd && Math.abs(q.yc - yc) < 2) { bd = d; best = [L_[i], L_[i + 1]]; } } }
     if (!best) return null;
     let [ri, s] = best; const R = RD[ri];
     for (const ds of [1, 0.5, 0.25]) for (const sg of [-1, 1]) { const q0 = at(R, s), q1 = at(R, s + sg * ds); if (Math.hypot(q1.u - u, q1.v - v) < Math.hypot(q0.u - u, q0.v - v)) s = clamp(s + sg * ds, 0, R.len); }
     const q = at(R, s); return { ri, s, lat: (u - q.u) * -q.tz + (v - q.v) * q.tx, ang: Math.atan2(q.tz, q.tx) };
   };
   // ── 차 나누기: 달리는 차 / 서 있는 차
+  //   1) 찾은 차를 높이가 맞는 가장 가까운 도로에 붙임
+  //   2) 차로 중심은 사진 속 차들이 실제로 선 가로 위치를 도로·방향별로 묶어 정함 (사진 차로와 맞춤). 차가 없는 차로는 규칙(차로 수·폭)으로 채움
+  //   3) 차로 띠 안 차는 그 차로를 달리고, 띠 밖(가장자리·골목)은 서 있음. 달리는 차로를 막는 서 있는 차는 뺌
   const SPD = k => (k <= 2 ? 50 : k <= 4 ? 40 : 30) / 3.6;
   const typeOf = (c, i) => c[4] >= 9.5 ? 3 : c[4] >= 6.5 ? 2 : c[4] >= 4.95 ? 1 : ((i * 2654435761) >>> 0) % 10 < 3 ? 1 : 0;
+  const HALF_W = [0.95, 1.0, 1.2, 1.3];
+  const pre = [];
+  C.forEach((c, i) => { const nr = nearest(c[0], c[1], c[2]); if (nr) pre.push({ c, i, nr, sd: Math.cos(c[3] - nr.ang) >= 0 ? 1 : -1 }); });
+  // 양방향 도로: 중심선 어느 쪽이 어느 방향인지 (사진 차 방향 다수결, 우측 통행)
+  let agree = 0, tot = 0; for (const p of pre) if (!RD[p.nr.ri].r.ow && Math.abs(p.nr.lat) > 1) { tot++; if (p.sd === Math.sign(p.nr.lat)) agree++; }
+  const RH = agree >= tot / 2 ? 1 : -1;
+  const movable = R => R.r.w >= 6 && R.len >= 120 && R.r.k < 6.5;
+  const LANES = new Map();   // "ri:side" → 차로 중심 lat 목록
+  const laneSet = (ri, side) => {
+    const key = ri + ":" + side; if (LANES.has(key)) return LANES.get(key);
+    const R = RD[ri], rd = R.r, hw = rd.w / 2, L_ = lanes(rd), lim = hw - 1.1, inner = rd.ow ? -lim : (!rd.ow && rd.k < 2.5 && rd.w >= 18 ? 1.7 : 1.2);
+    const lats = pre.filter(p => p.nr.ri === ri && (rd.ow || Math.sign(p.nr.lat) === side) && Math.abs(p.nr.lat) <= hw - 0.8).map(p => p.nr.lat).sort((a, b) => a - b);
+    let cl = []; for (const x of lats) { const g = cl[cl.length - 1]; if (g && x - g.m < 1.8) { g.s += x; g.n++; g.m = g.s / g.n; } else cl.push({ s: x, n: 1, m: x }); }
+    for (let k = 0; k + 1 < cl.length;) { if (cl[k + 1].m - cl[k].m < 2.7) { const a = cl[k], b = cl[k + 1]; a.s += b.s; a.n += b.n; a.m = a.s / a.n; cl.splice(k + 1, 1); } else k++; }
+    const sg = rd.ow ? 1 : side;
+    let cs = cl.map(g => g.m);
+    for (const r0 of L_.c) { const x = sg * r0; if (cs.every(c0 => Math.abs(c0 - x) > 2.4)) cs.push(x); }   // 사진에 차가 없는 차로
+    cs = cs.map(x => rd.ow ? clamp(x, -lim, lim) : side * clamp(Math.abs(x), inner, Math.max(inner, lim))).sort((a, b) => a - b);
+    const out = []; for (const x of cs) if (!out.length || x - out[out.length - 1] >= 2.6) out.push(x);
+    LANES.set(key, out); return out;
+  };
+  // 사진 차선 (tools/diorama_lanes_okj.py): 도로마다 40 m 구간별 차로 중심. 상하행 경계는 노란 중앙선, 못 찾으면 도로 중심선에 가장 가까운 차로 사이
+  const chunkAt = (R, s) => {
+    const L_ = R.r.lcs; if (!L_ || !L_.length) return null;
+    let lo = 0, hi = L_.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (L_[m][0] <= s) lo = m; else hi = m; }
+    const k = Math.abs(L_[lo][0] - s) <= Math.abs(L_[hi][0] - s) ? lo : hi; return Math.abs(L_[k][0] - s) <= 30 ? L_[k] : null;
+  };
+  const divOf = ch => { if (ch[2] !== null && ch[2] !== undefined) return ch[2]; const c = ch[1]; let d = 0, bd = 1e9; for (let k = 0; k + 1 < c.length; k++) { const m = (c[k] + c[k + 1]) / 2; if (Math.abs(m) < bd) { bd = Math.abs(m); d = m; } } return c.length > 1 ? d : 0; };
+  const lanesAt = (R, ch, side) => { const lim = R.r.w / 2 - 0.9; const c = ch[1].filter(x => Math.abs(x) <= lim); if (R.r.ow) return c; const d = divOf(ch); return c.filter(x => side > 0 ? x > d : x < d); };   // 도로 폭 밖 차선은 안 씀
+  // 차로 순번: 구간마다 상하행 경계에서 바깥쪽으로 1, 2, 3… 차로 (일방은 왼쪽부터). 그 도로·방향의 차로 수(가장 흔한 값)와 다른 구간은 잘못 잡은 것으로 보고 건너뜀
+  //   차는 순번을 기억하고, 가로 위치는 앞뒤 구간의 같은 순번 차로 중심을 이어서 씀 (수치지도 중심선이 사진 도로와 어긋나도 사진 차로를 따라감)
+  for (const R of RD) {
+    if (!R.r.lcs || !movable(R)) continue;
+    const lim = R.r.w / 2 - 0.9, S_ = { 1: [], "-1": [] };
+    for (const ch of R.r.lcs) {
+      const c = ch[1].filter(x => Math.abs(x) <= lim); if (!c.length) continue;
+      if (R.r.ow) { S_[1].push([ch[0], [...c].sort((a, b) => a - b)]); continue; }
+      const d = divOf(ch);
+      S_[1].push([ch[0], c.filter(x => x > d).sort((a, b) => a - b)]); S_[-1].push([ch[0], c.filter(x => x < d).sort((a, b) => b - a)]);
+    }
+    R.LN = {};
+    for (const sd of [1, -1]) {
+      const L_ = S_[sd]; if (!L_.length) continue;
+      const cnt = {}; for (const [, c] of L_) if (c.length) cnt[c.length] = (cnt[c.length] || 0) + 1;
+      const n = +Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0]; if (!n) continue;
+      const ok = L_.filter(([, c]) => c.length === n); if (ok.length < 2 && L_.length > 3) continue;
+      R.LN[sd] = { n, ch: ok };
+    }
+  }
+  const latAt = (R, sd, o, s) => {   // 도로 R, 방향 쪽 sd, 순번 o 차로의 길이 s 지점 가로 위치
+    const L_ = R.LN[sd].ch; if (s <= L_[0][0]) return L_[0][1][o]; if (s >= L_[L_.length - 1][0]) return L_[L_.length - 1][1][o];
+    let lo = 0, hi = L_.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (L_[m][0] <= s) lo = m; else hi = m; }
+    const f = (s - L_[lo][0]) / (L_[hi][0] - L_[lo][0]); return L_[lo][1][o] + (L_[hi][1][o] - L_[lo][1][o]) * f;
+  };
   const cars = [], taken = new Map();
-  C.forEach((c, i) => {
-    const [u, v, , an, ln, wd, r, g, b] = c, t = typeOf(c, i), nr = nearest(u, v); if (!nr) return;
-    const R = RD[nr.ri], rd = R.r, hw = rd.w / 2;
-    const car = { t, col: [r, g, b], ln, wd, R, s: nr.s, lat: nr.lat, dir: 1, v: 0, u0: u, v0: v, an0: an };
-    const sameDir = Math.cos(an - nr.ang) >= 0 ? 1 : -1;
-    const moving = rd.w >= 6 && R.len >= 120 && rd.k < 6.5 && Math.abs(nr.lat) < hw + 0.5 && Math.abs(nr.lat) <= hw - 0.8;
-    if (moving) {
-      const L_ = lanes(rd);
-      car.dir = sameDir;                                                 // 찾을 때 정한 진행 방향(우측 통행) 그대로
-      const side = rd.ow ? 1 : (nr.lat >= 0 ? 1 : -1);                 // 양방향: 중심선 어느 쪽 차로인지
-      let li = 0, bd = 1e9; L_.c.forEach((cl, k) => { const d = Math.abs(side * cl - nr.lat); if (d < bd) { bd = d; li = k; } });
-      car.lat = side * L_.c[li]; car.lane = li;
-      car.v = SPD(rd.k) * (1 + 0.08 * (rd.ow ? 0 : L_.c.length - 1 - li));   // 안쪽 차로 조금 빠름
-      const kk = nr.ri + ":" + car.dir + ":" + li, arr = taken.get(kk) || [];
-      if (arr.some(s0 => Math.abs(s0 - car.s) < 7)) return;              // 같은 차로 7 m 안 겹침 빼기
+  for (const { c, i, nr, sd } of pre) {
+    const [u, v, yc, an, ln, wd, r, g, b] = c, t = typeOf(c, i), R = RD[nr.ri], rd = R.r, hw = rd.w / 2;
+    const yg = hBil(u, v), y0 = (yc > yg + 1.5 ? yc : Math.max(yg, yc - 0.5)) + R.off;
+    const car = { id: cars.length, t, col: [r, g, b], ln: t >= 2 ? clamp(ln, 6, 12) : clamp(ln, 4.2, 5.1), wd: HALF_W[t] * 2, R, s: nr.s, lat: nr.lat, dir: 1, v: 0, u0: u, v0: v, an0: an, y0 };
+    const LN = movable(R) && R.LN && (R.LN[1] || R.LN[-1]) ? R.LN : null;
+    let bo = null, bsd = 0, bd = 1.5;
+    if (LN) for (const s_ of [1, -1]) { if (!LN[s_]) continue; for (let o = 0; o < LN[s_].n; o++) { const d = Math.abs(latAt(R, s_, o, nr.s) - nr.lat); if (d < bd) { bd = d; bo = o; bsd = s_; } } }
+    if (bo !== null) {   // 사진 차선 차로 1.5 m 안: 그 차로(순번)를 따라 달림
+      car.dir = rd.ow ? sd : bsd * RH; car.side = bsd; car.o = bo; car.lat = latAt(R, bsd, bo, nr.s);
+      const kk = "o" + nr.ri + ":" + bsd + ":" + bo, arr = taken.get(kk) || [];
+      if (arr.some(s0 => Math.abs(s0 - car.s) < 8)) continue;
       arr.push(car.s); taken.set(kk, arr);
+      car.v = SPD(rd.k) * (0.9 + 0.2 * (((i * 2246822519) >>> 0) % 100) / 100); car.cv = car.v;
+    } else if (movable(R) && !LN && Math.abs(nr.lat) <= hw - 0.8) {   // 사진 차선 없는 도로: 사진 차 위치 묶음·차로 수 규칙
+      const side = rd.ow ? 1 : (Math.sign(nr.lat) || 1), Ls = laneSet(nr.ri, side);
+      let li = 0, bd = 1e9; Ls.forEach((x, k) => { const d = Math.abs(x - nr.lat); if (d < bd) { bd = d; li = k; } });
+      if (bd < 1.4) {
+        car.dir = rd.ow ? sd : side * RH; car.lat = car.latT = Ls[li]; car.lane = li; car.side = side;
+        const kk = nr.ri + ":" + car.dir + ":" + car.lat.toFixed(2), arr = taken.get(kk) || [];
+        if (arr.some(s0 => Math.abs(s0 - car.s) < 8)) continue;           // 같은 차로 8 m 안 겹침 빼기
+        arr.push(car.s); taken.set(kk, arr);
+        car.v = SPD(rd.k) * (0.9 + 0.2 * (((i * 2246822519) >>> 0) % 100) / 100); car.cv = car.v;   // 차마다 ±10 %
+      }
     }
     cars.push(car);
-  });
+  }
+  // 달리는 차로 위(차로 중심 2.6 m 안)에 걸친 서 있는 차, 달리는 도로 차도 안(가장자리 1 m 안쪽)에 남은 서 있는 차는 뺌 (사진에서 차로에 서 있던 차) (지나가는 차와 부딪힘)
+  const R_lcs = R => R.r.lcs && R.r.lcs.length;
+  const lg = new Map(), lk = (x, z) => Math.floor(x / 6) + "," + Math.floor(z / 6);
+  for (const [key, Ls] of LANES) { const ri = +key.split(":")[0], R = RD[ri]; if (!cars.some(c => c.v && c.R === R)) continue; for (const x of Ls) for (let s = 0; s <= R.len; s += 1.5) { const q = place(R, s, x), k = lk(q.x, q.z); if (!lg.has(k)) lg.set(k, []); lg.get(k).push(q.x, q.z); } }
+  { const seen = new Set(); for (const c of cars) if (c.v && c.o !== undefined) { const k0 = RD.indexOf(c.R) + ":" + c.side + ":" + c.o; if (seen.has(k0)) continue; seen.add(k0); for (let s = 0; s <= c.R.len; s += 1.5) { const q = place(c.R, s, latAt(c.R, c.side, c.o, s)), k = lk(q.x, q.z); if (!lg.has(k)) lg.set(k, []); lg.get(k).push(q.x, q.z); } } }
+  let dropP = 0;
+  for (let k = cars.length - 1; k >= 0; k--) {
+    const c = cars[k]; if (c.v) continue;
+    let hit = movable(c.R) && cars.some(d => d.v && d.R === c.R) && Math.abs(c.lat) <= c.R.r.w / 2 - 1.0; const gx = Math.floor(c.u0 / 6), gz = Math.floor(c.v0 / 6);
+    for (let a = -1; a <= 1 && !hit; a++) for (let b = -1; b <= 1 && !hit; b++) { const L_ = lg.get((gx + a) + "," + (gz + b)); if (L_) for (let j = 0; j < L_.length; j += 2) if (Math.hypot(L_[j] - c.u0, L_[j + 1] - c.v0) < 2.6) { hit = true; break; } }
+    if (hit) { cars.splice(k, 1); dropP++; }
+  }
+  // 서 있는 차끼리 겹침(사진에서 두 번 잡힌 차) 하나 뺌
+  const pk = new Map();
+  for (let k = cars.length - 1; k >= 0; k--) {
+    const c = cars[k]; if (c.v) continue;
+    const hx = Math.cos(c.an0), hz = Math.sin(c.an0), gx = Math.floor(c.u0 / 8), gz = Math.floor(c.v0 / 8);
+    let hit = false;
+    for (let a = -1; a <= 1 && !hit; a++) for (let b = -1; b <= 1 && !hit; b++) for (const d of pk.get((gx + a) + "," + (gz + b)) || []) {
+      const rx = d.u0 - c.u0, rz = d.v0 - c.v0;
+      if (Math.abs(rx * hx + rz * hz) < (c.ln + d.ln) / 2 - 0.2 && Math.abs(-rx * hz + rz * hx) < (c.wd + d.wd) / 2 - 0.1) { hit = true; break; }
+    }
+    if (hit) { cars.splice(k, 1); dropP++; continue; }
+    const key = gx + "," + gz; if (!pk.has(key)) pk.set(key, []); pk.get(key).push(c);
+  }
+  const MT = new Map(); cars.forEach((c, k) => { c.id = k; if (c.v) { const key = RD.indexOf(c.R) + ":" + (c.side || 0) + ":" + (c.o !== undefined ? c.o : c.lat.toFixed(1)); if (!MT.has(key)) MT.set(key, []); MT.get(key).push(c); c.mates = MT.get(key); } });
+  // 일방 도로(상·하행 따로 그린 길): 한 차로 줄·한 도로 안 방향은 다수결 하나로 (마주 보고 막히는 것 막음)
+  const vote = new Map();
+  for (const c of cars) if (c.v && c.R.r.ow) vote.set(c.mates, (vote.get(c.mates) || 0) + c.dir);
+  for (const c of cars) if (c.v && c.R.r.ow) c.dir = vote.get(c.mates) >= 0 ? 1 : -1;
   // ── 인스턴스
   const grp = new THREE.Group(); grp.name = "차";
   const IM = TYPES.map((T, k) => {
@@ -1020,33 +1114,70 @@ const CARS3D = await (async () => {
   });
   const o = new THREE.Object3D();
   const put = (im, c, x, y, z, ang, f) => {
-    const T = im.T, sx = c.t >= 2 ? clamp(c.ln / T.L, 0.75, 1.3) : clamp(c.ln / T.L, 0.92, 1.1);
-    o.position.set(x, y, z); o.rotation.set(0, -ang, 0); o.scale.set(sx * f, f, f); o.updateMatrix();
+    const T = im.T, sx = c.t >= 2 ? clamp(c.ln / T.L, 0.75, 1.3) : clamp(c.ln / T.L, 0.92, 1.1), sz = c.wd / T.W;
+    o.position.set(x, y, z); o.rotation.set(0, -ang, 0); o.scale.set(sx * f, f, sz * f); o.updateMatrix();
     for (const m of im.meshes) m.setMatrixAt(c.i, o.matrix);
   };
+  // 앞차 따라가기: 앞 32 m 안, 옆으로 두 차 폭 안에 같은 쪽으로 가는 차(또는 서 있는 차)가 있으면 설 수 있는 속도로 줄이거나 섬. 교차로 신호는 없음
+  const hash = new Map(), hk = (x, z) => Math.floor(x / 10) + "," + Math.floor(z / 10);
+  const ahead = (c, d) => { const rx = d.x - c.x, rz = d.z - c.z, a = rx * c.hx + rz * c.hz, l = Math.abs(-rx * c.hz + rz * c.hx); return a > 0 && a < 32 && l < (c.wd + d.wd) / 2 + 0.3 ? a - (c.ln + d.ln) / 2 : null; };
+  const gapOf = c => {
+    let g = 1e9; const gx = Math.floor(c.x / 10), gz = Math.floor(c.z / 10);
+    for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++) { const L_ = hash.get((gx + a) + "," + (gz + b)); if (L_) for (const d of L_) {
+      if (d === c || d.f < 0.05) continue;
+      if (d.v && c.hx * d.hx + c.hz * d.hz < 0.7) continue;   // 가로지르는·마주 오는 차에는 서지 않음 (신호가 없어 교차로에서 서로 막힘)
+      const gp = ahead(c, d); if (gp === null || gp < -3) continue;   // 깊이 겹친 것(처음부터 겹쳐 놓인 것)만 무시
+      if (d.v && d.id < c.id && ahead(d, c) !== null) continue;          // 서로 막음: 번호 작은 차 d 가 비켜 줌
+      if (gp < g) g = gp;
+    } }
+    return g;
+  };
   const update = dt => {
+    hash.clear();
+    for (const im of IM) if (im) for (const c of im.list) if (c.x !== undefined) { const k = hk(c.x, c.z); if (!hash.has(k)) hash.set(k, []); hash.get(k).push(c); }
     for (const im of IM) {
       if (!im) continue;
       for (const c of im.list) {
         if (!c.v && c._done) continue;
         let x, y, z, ang, f = 1;
         if (c.v) {
-          c.s += c.dir * c.v * dt;
-          if (c.s > c.R.len) c.s -= c.R.len; else if (c.s < 0) c.s += c.R.len;
+          if (dt > 0 && c.x !== undefined) {
+            const g = gapOf(c), tgt = Math.min(c.v, g < 2 ? 0 : Math.sqrt(2 * 6 * (g - 2)));   // 남은 거리(앞차와 2 m 띄움)에서 6 m/s² 로 설 수 있는 속도
+            c.cv = tgt < c.cv ? tgt : Math.min(tgt, c.cv + 2.5 * dt);
+          }
+          c.s += c.dir * c.cv * dt;
+          if (c.s > c.R.len || c.s < 0) {   // 도로 끝: 시작점 10 m 안에 같은 줄 차가 없을 때만 다시 나옴, 있으면 끝에 숨어 기다림
+            const s2 = c.s > c.R.len ? c.s - c.R.len : c.s + c.R.len, mates = c.mates;
+            if (mates && mates.some(d => d !== c && d.dir === c.dir && Math.abs(d.s - s2) < 10)) c.s = c.s > c.R.len ? c.R.len : 0;
+            else c.s = s2;
+          }
+          if (c.o !== undefined) c.lat = latAt(c.R, c.side, c.o, c.s);
           const q = place(c.R, c.s, c.lat); x = q.x; y = q.y; z = q.z; ang = Math.atan2(q.tz, q.tx) + (c.dir < 0 ? Math.PI : 0);
           f = clamp(Math.min(c.s, c.R.len - c.s) / 6, 0.001, 1);          // 도로 끝 6 m: 작아지며 사라짐
         } else {   // 서 있는 차: 찾은 자리·방향 그대로
-          const q = place(c.R, c.s, c.lat); x = c.u0; z = c.v0; y = q.y; ang = c.an0; c._done = true;
+          x = c.u0; z = c.v0; y = c.y0; ang = c.an0; c._done = true;
         }
+        c.x = x; c.z = z; c.hx = Math.cos(ang); c.hz = Math.sin(ang); c.f = f;
         put(im, c, x, y, z, ang, f);
       }
       for (const m of im.meshes) m.instanceMatrix.needsUpdate = true;
     }
   };
-  update(0);
+  // 점검: 겹친 차 쌍, 도로 폭 밖으로 나간 달리는 차
+  const stats = () => {
+    let ov = 0, off = 0; const pairs = [];
+    for (const L_ of hash.values()) for (let a = 0; a < L_.length; a++) for (let b = a + 1; b < L_.length; b++) {
+      const c = L_[a], d = L_[b]; if (c.f < 0.5 || d.f < 0.5) continue;
+      const rx = d.x - c.x, rz = d.z - c.z, al = Math.abs(rx * c.hx + rz * c.hz), la = Math.abs(-rx * c.hz + rz * c.hx);
+      if (al < (c.ln + d.ln) / 2 - 0.3 && la < (c.wd + d.wd) / 2 - 0.2) { ov++; if (pairs.length < 20) pairs.push([+c.x.toFixed(1), +c.z.toFixed(1), c.id, d.id, !!c.v, !!d.v]); }
+    }
+    for (const c of cars) if (c.v && Math.abs(c.lat) + c.wd / 2 > c.R.r.w / 2 + 0.1) off++;
+    return { ov, off, pairs, dropP, stop: cars.filter(c => c.v && c.cv < 0.5).length, lcsMove: cars.filter(c => c.v && c.o !== undefined).length };
+  };
+  update(0); update(0);
   scene.add(grp);
   const nMove = cars.filter(c => c.v).length;
-  return { grp, cars, n: cars.length, nMove, tick: dt => { if (grp.visible && S.carRun !== false) update(dt); }, night: k => mLamp.color.setScalar(0.6 + 1.6 * k) };
+  return { grp, cars, stats, n: cars.length, nMove, tick: dt => { if (grp.visible && S.carRun !== false) update(dt); }, night: k => mLamp.color.setScalar(0.6 + 1.6 * k) };
 })();
 
 // ───────────────────────── 나무 (점군에서 찾은 위치·높이·수관폭). 형상은 trees.js
@@ -1397,7 +1528,7 @@ function infoHtml() {
     <tr><td>계획 지형</td><td>${meta.src.plan}. 현재 지형과 1 m 넘게 다른 곳만 깎기·쌓기로 봄. 터널 구간 위 산은 현재 지형 그대로</td></tr>
     <tr><td>영상</td><td>${meta.src.ortho}. 계절 색은 영상에 색을 입힌 것</td></tr>
     ${meta.landuse ? `<tr><td>논·밭·하우스</td><td>논 ${fmt(meta.landuse.paddy, 0)}필지 · 밭 ${fmt(meta.landuse.field, 0)}필지 (계절마다 색 바꿈), 논두렁 ${fmt(meta.landuse.leveeKm, 1)} km, 담장 ${fmt(meta.landuse.wallKm, 1)} km, 비닐하우스 ${fmt(meta.landuse.gh, 0)}동 (${fmt(meta.landuse.ghM2, 0)} m²). ${meta.landuse.src}. 어두운 색 하우스 일부는 못 찾음</td></tr>` : ""}
-    ${meta.cars ? `<tr><td>차</td><td>${fmt(CARS3D ? CARS3D.n : meta.cars.n, 0)}대 (달리는 차 ${fmt(CARS3D ? CARS3D.nMove : 0, 0)}대). ${meta.cars.src}. 차로 수·폭으로 차로 중심을 정해 가장 가까운 차로에 붙이고, 길이 120 m 넘는 폭 6 m 이상 도로의 차로 위 차는 그 차로를 따라 달림(큰길 50, 중로 40, 그 밖 30 km/h). 가장자리·골목 차는 주차로 보고 세워 둠. 밤에는 전조등·미등. 노면 사진에 일부 차가 남고, 그늘이 차로 잡힌 곳도 있음</td></tr>` : ""}
+    ${meta.cars ? `<tr><td>차</td><td>${fmt(CARS3D ? CARS3D.n : meta.cars.n, 0)}대 (달리는 차 ${fmt(CARS3D ? CARS3D.nMove : 0, 0)}대). ${meta.cars.src}. 차로는 노면 사진의 흰 차선을 40 m 구간마다 찾아 정하고(중앙선에서 몇 번째 차로인지로 이어 감), 차선을 못 찾은 도로는 차로 수·폭으로 정함. 사진에서 차로 위에 있던 차가 그 차로를 따라 달리고(큰길 50, 중로 40, 그 밖 30 km/h, 차마다 ±10 %), 앞차와 2 m 넘게 띄워 섬. 교차로 신호는 없어 가로지르는 차끼리 잠깐 겹칠 수 있음. 가장자리·골목 차는 주차로 세워 두고, 달리는 차로에 걸친 서 있는 차는 뺌. 밤에는 전조등·미등</td></tr>` : ""}
     <tr><td>나무</td><td>${fmt(meta.trees, 0)}그루. ${meta.src.trees}. 침엽·활엽은 높이와 수관폭 비율로 나눈 추정. 카메라에서 280 m 안(최대 5,000그루)은 가지·잎 다발로 자세히, 900 m 안은 잎 다발 수를 줄이고, 그 밖은 더 줄인 같은 모양. 겨울 활엽수는 잎 없는 가지. 완공 모습에서는 깎기·쌓기·구조물 자리 나무를 뺌</td></tr>
     <tr><td>구조물</td><td>${meta.src.bim.join(", ")}. Revit 모델을 0.2~0.25 m 격자로 줄임. 강연선·배수관 등 속 부재는 뺌</td></tr>
     <tr><td>터널 라이닝</td><td>${meta.lining ? meta.lining.src : ""}. 이 단면을 선형·계획고를 따라 3 m 간격으로 이어 그림 (BIM 라이닝을 줄이면 단면이 우글거려 쓰지 않음). 갱구부는 BIM. 갱구에서 지형이 이 단면 안에 들어오는 칸은 비워 터널 입구를 뚫음</td></tr>
@@ -1638,4 +1769,4 @@ goView(VIEWS[0]);
 $("load").remove();
 requestAnimationFrame(loop);
 const look = (tg, pos) => { S.follow = false; tween = { t0: performance.now(), d: 600, p0: camera.position.clone(), q0: controls.target.clone(), p1: new THREE.Vector3(...pos), q1: new THREE.Vector3(...tg) }; };
-window.DIORAMA = { AU, simStart, simEnd, get SIM() { return SIM; }, renderer, TREES, S, scene, camera, controls, meta, goView, VIEWS, setPlan, setUnder, setSeason, applyLight, look, CARS3D };
+window.DIORAMA = { AU, simStart, simEnd, get SIM() { return SIM; }, renderer, TREES, S, scene, camera, controls, meta, goView, VIEWS, setPlan, setUnder, setSeason, applyLight, look, CARS3D, hBil };
