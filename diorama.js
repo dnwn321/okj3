@@ -292,30 +292,41 @@ scene.add(terrain);
 let WATER_U = null;
 const water = await (async () => {
   let w; try { w = new Float32Array(await getBuf("water.f32")); } catch { return null; }
-  const { nu, nv, half, step } = meta, hv = meta.L / 2, pos = [], dep = [], idx = [], id = new Int32Array(nu * nv).fill(-1);
-  // 물 칸과 그 둘레 한 칸까지 (가장자리는 이웃 수면 높이로) → 물가가 지형 속으로 들어가 끊김 없이 보임
-  const lvl = (i, j) => { let s = 0, n = 0; for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= nv || jj >= nu) continue; const x = w[ii * nu + jj]; if (Number.isFinite(x)) { s += x; n++; } } return n ? s / n : NaN; };
+  const { nu, nv, half, step } = meta, hv = meta.L / 2, pos = [], dep = [], edg = [], idx = [], id = new Int32Array(nu * nv).fill(-1);
+  // 물가: 칸 경계로 자르면 2 m 계단이 보였음 → 물 칸(1)/아닌 칸(0)을 5×5로 고른 값(e)의 0.5 선을 물가로 씀 (화면에서 칸 사이를 이어 매끈한 선)
+  //  좁은 물길(1~2칸)은 고른 값이 0.5에 못 미쳐 사라지므로 둘레 5×5 최대값으로 나눠 맞춤. 물 판은 물 칸 둘레 2칸까지
+  const R = 2, box = (src) => {   // 3×3 평균, 가로·세로 나눠서 (두 번 하면 5×5 산 모양)
+    const t = new Float32Array(nu * nv), o = new Float32Array(nu * nv);
+    for (let i = 0; i < nv; i++) for (let j = 0; j < nu; j++) { let s = 0; for (let b = -1; b <= 1; b++) { const jj = j + b; if (jj >= 0 && jj < nu) s += src[i * nu + jj]; } t[i * nu + j] = s; }
+    for (let i = 0; i < nv; i++) for (let j = 0; j < nu; j++) { let s = 0; for (let a = -1; a <= 1; a++) { const ii = i + a; if (ii >= 0 && ii < nv) s += t[ii * nu + j]; } o[i * nu + j] = s / 9; }
+    return o; };
+  const M = new Float32Array(nu * nv); for (let k = 0; k < nu * nv; k++) M[k] = Number.isFinite(w[k]) ? 1 : 0;
+  const E = box(box(M));
+  const lvl = (i, j) => { let s = 0, n = 0; for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= nv || jj >= nu) continue; const x = w[ii * nu + jj]; if (Number.isFinite(x)) { s += x; n++; } } return n ? s / n : NaN; };
   for (let i = 0; i < nv; i++) for (let j = 0; j < nu; j++) {
+    const k = i * nu + j; if (!(E[k] > 0)) continue;
     const y = lvl(i, j); if (!Number.isFinite(y)) continue;
-    id[i * nu + j] = pos.length / 3; pos.push(-half + j * step, y, -hv + i * step);
-    dep.push(Number.isFinite(w[i * nu + j]) ? y - hNow[i * nu + j] : -0.3);   // 물 깊이 (둘레 한 칸은 물가)
+    let mx = 0; for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) { const ii = i + a, jj = j + b; if (ii >= 0 && jj >= 0 && ii < nv && jj < nu) mx = Math.max(mx, E[ii * nu + jj]); }
+    id[k] = pos.length / 3; pos.push(-half + j * step, y, -hv + i * step);
+    dep.push(M[k] ? y - hNow[k] : -0.3);   // 물 깊이 (둘레 칸은 물가)
+    edg.push(Math.min(1, E[k] / Math.max(0.2, mx)));
   }
   for (let i = 0; i < nv - 1; i++) for (let j = 0; j < nu - 1; j++) {
     const a = id[i * nu + j], b = id[i * nu + j + 1], c = id[(i + 1) * nu + j + 1], d = id[(i + 1) * nu + j];
     if (a >= 0 && b >= 0 && c >= 0 && d >= 0) idx.push(a, d, c, a, c, b);
   }
   if (!idx.length) return null;
-  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("aD", new THREE.Float32BufferAttribute(dep, 1)); g.setIndex(idx); g.computeVertexNormals();
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("aD", new THREE.Float32BufferAttribute(dep, 1)); g.setAttribute("aE", new THREE.Float32BufferAttribute(edg, 1)); g.setIndex(idx); g.computeVertexNormals();
   // 물: 잔물결(여러 방향 물결을 겹쳐 시간에 따라 흐름) + 비스듬히 볼수록 하늘이 비침 + 해 반짝임 + 물가는 얕은 색·투명
   //  계절: 여름은 녹조 낀 초록, 겨울은 가장자리부터 얼음
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.06, metalness: 0, transparent: true });
   const wu = { uDeep: { value: new THREE.Color() }, uShal: { value: new THREE.Color() }, uSky: { value: new THREE.Color() }, uIce: { value: 0 }, uT: ATM.u.uT };
   mat.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, wu);
-    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute float aD; varying float vD; varying vec2 vWP;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvD = aD; vWP = (modelMatrix * vec4(position, 1.0)).xz;");
+    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute float aD; attribute float aE; varying float vD; varying float vE; varying vec2 vWP;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvD = aD; vE = aE; vWP = (modelMatrix * vec4(position, 1.0)).xz;");
     sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>
-      uniform vec3 uDeep; uniform vec3 uShal; uniform vec3 uSky; uniform float uIce; uniform float uT; varying float vD; varying vec2 vWP;
+      uniform vec3 uDeep; uniform vec3 uShal; uniform vec3 uSky; uniform float uIce; uniform float uT; varying float vD; varying float vE; varying vec2 vWP;
       float whs(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float wvn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(whs(i), whs(i + vec2(1.0, 0.0)), f.x), mix(whs(i + vec2(0.0, 1.0)), whs(i + vec2(1.0, 1.0)), f.x), f.y); }
@@ -328,10 +339,13 @@ const water = await (async () => {
         vec2 g = vec2(wh(p + vec2(e, 0.0)) - wh(p - vec2(e, 0.0)), wh(p + vec2(0.0, e)) - wh(p - vec2(0.0, e))) / (2.0 * e);
         return g * 0.16 * (0.35 + 1.1 * wvn(p * 0.015 + uT * 0.01)); }   // 잔잔한 곳·물결 이는 곳이 섞임`)
       .replace("#include <color_fragment>", `#include <color_fragment>
-      float sh = smoothstep(0.0, 0.6, vD), ice = uIce * (1.0 - 0.75 * smoothstep(0.4, 2.5, vD));   // 지형 점군이 수면을 찍은 곳이 많아 깊이는 물가 판정에만 씀
+      // 물가 = vE 0.5 선 (칸 사이를 이어 매끈함, 화면 한 화소 폭으로 부드럽게). 얕은 색·얼음도 물가에서 안쪽으로 (점군이 수면을 찍은 곳이 많아 깊이는 안 씀)
+      float ew = max(fwidth(vE), 0.03), ed = smoothstep(0.5 - ew, 0.5 + ew, vE);
+      if (ed < 0.01) discard;
+      float sh = smoothstep(0.5, 0.85, vE), ice = uIce * (1.0 - 0.75 * smoothstep(0.65, 1.0, vE));
       diffuseColor.rgb = mix(uShal, uDeep, sh);
-      diffuseColor.a = mix(0.4, 0.93, smoothstep(-0.3, 0.4, vD));
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.82, 0.86), ice); diffuseColor.a = mix(diffuseColor.a, 0.97, ice);`)
+      diffuseColor.a = mix(0.45, 0.93, sh) * ed;
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.82, 0.86), ice); diffuseColor.a = mix(diffuseColor.a, 0.97 * ed, ice);`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
       { float fd = 1.0 / (1.0 + length(vViewPosition) / 350.0);   // 멀면 물결을 줄여 자글거림 막음
         vec2 g = wgrad(vWP) * fd * (1.0 - ice);
