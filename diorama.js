@@ -92,6 +92,107 @@ const moon = new THREE.DirectionalLight(0x8ea4c8, 0);
 moon.position.set(-800, 1500, -600);
 scene.add(moon);
 
+// ───────────────────────── 대기: 먼 곳 흐림 · 골짜기 안개(아침에 짙음) · 아침·저녁 빛줄기
+//  모든 표준 재질 끝에 한 줄 붙임(ATM.attach). 안개 두께는 '골짜기 바닥'(40 m 칸 최저 → 둘레 120 m 최저 → 고르기)에서 잼
+const ATM = (() => {
+  const C = 40, gu = Math.ceil(nu * step / C) + 1, gv = Math.ceil(nv * step / C) + 1;
+  let f = new Float32Array(gu * gv).fill(1e9);
+  for (let i = 0; i < nv; i++) for (let j = 0; j < nu; j++) { const h = hNow[i * nu + j]; if (!Number.isFinite(h)) continue; const k = Math.floor(i * step / C) * gu + Math.floor(j * step / C); if (h < f[k]) f[k] = h; }
+  const pass = (r, op) => { const o = new Float32Array(gu * gv); for (let i = 0; i < gv; i++) for (let j = 0; j < gu; j++) { let a = op === "min" ? 1e9 : 0, n = 0;
+    for (let di = -r; di <= r; di++) for (let dj = -r; dj <= r; dj++) { const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= gv || jj >= gu) continue; const x = f[ii * gu + jj]; if (x > 1e8) continue; if (op === "min") a = Math.min(a, x); else { a += x; n++; } }
+    o[i * gu + j] = op === "min" ? a : n ? a / n : 1e9; } f = o; };
+  pass(3, "min"); pass(2, "avg"); pass(2, "avg");
+  let lo = 1e9, hi = -1e9; for (const x of f) if (x < 1e8) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
+  const dat = new Uint8Array(gu * gv * 4); for (let k = 0; k < gu * gv; k++) { const x = f[k] < 1e8 ? f[k] : lo; dat[k * 4] = Math.round((x - lo) / Math.max(1, hi - lo) * 255); dat[k * 4 + 3] = 255; }
+  const tex = new THREE.DataTexture(dat, gu, gv, THREE.RGBAFormat); tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
+  const u = { uAtmA: { value: new THREE.Vector4(3000, 0.3, 0, 0) },   // x 흐림 거리(m) y 최대
+    uAtmB: { value: new THREE.Vector4(28, 0, 500, 0) },                // x 안개 두께(m) y 최대 z 시선 길이(m)
+    uAtmF: { value: tex }, uAtmFB: { value: new THREE.Vector4(half, hv, lo, hi - lo) }, uAtmFS: { value: new THREE.Vector2(gu * C, gv * C) },
+    uHaze: { value: new THREE.Color() }, uMist: { value: new THREE.Color() }, uSunG: { value: new THREE.Color() }, uSunD: { value: new THREE.Vector3(0, 1, 0) }, uT: { value: 0 } };
+  u.uAtmT = u.uT;   // 같은 시간 (물 재질의 uT와 이름이 겹치지 않게)
+  const PARS = "uniform vec4 uAtmA; uniform vec4 uAtmB; uniform sampler2D uAtmF; uniform vec4 uAtmFB; uniform vec2 uAtmFS; uniform vec3 uHaze; uniform vec3 uMist; uniform vec3 uSunG; uniform vec3 uSunD; uniform float uAtmT;\nvarying vec3 vAtmW;\n" +
+    "float atmH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n" +
+    "float atmN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(atmH(i), atmH(i + vec2(1.0, 0.0)), f.x), mix(atmH(i + vec2(0.0, 1.0)), atmH(i + vec2(1.0, 1.0)), f.x), f.y); }\n";
+  const FS = `
+  { vec3 dv = vAtmW - cameraPosition; float d = length(dv);
+    float hz = uAtmA.y * (1.0 - exp(-pow(d / uAtmA.x, 1.5)));
+    float ht = vAtmW.y - (uAtmFB.z + uAtmFB.w * texture2D(uAtmF, (vAtmW.xz + uAtmFB.xy) / uAtmFS).r);
+    float mn = atmN(vAtmW.xz * 0.008 + vec2(uAtmT * 0.012, uAtmT * 0.007)) * 0.65 + atmN(vAtmW.xz * 0.03 - vec2(uAtmT * 0.02, 0.0)) * 0.35;   // 뭉쳤다 옅어지는 안개, 천천히 흐름
+    float hm = uAtmB.y * (1.0 - smoothstep(0.0, uAtmB.x * (0.5 + mn), ht)) * smoothstep(-8.0, -2.0, ht) * (1.0 - exp(-d / uAtmB.z)) * (0.35 + 0.95 * mn);
+    float sg = pow(max(dot(dv / max(d, 1.0), uSunD), 0.0), 8.0);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, uHaze + uSunG * sg, clamp(hz, 0.0, 0.9));
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, uMist + uSunG * sg * 0.6, clamp(hm, 0.0, 0.85)); }`;
+  const done = new WeakSet();
+  function attach(root) {
+    root.traverse(o => { for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) {
+      if (done.has(m) || m.userData.noAtm || !(m.isMeshStandardMaterial || m.isMeshBasicMaterial || m.isMeshLambertMaterial || m.isMeshPhongMaterial)) continue;
+      done.add(m); const ob = m.onBeforeCompile, key = m.customProgramCacheKey();
+      m.onBeforeCompile = (sh, r) => { ob.call(m, sh, r); if (sh.fragmentShader.includes("vAtmW")) return;   // 다른 재질을 불러 쓰는 재질: 두 번 붙이지 않음
+        Object.assign(sh.uniforms, u);
+        sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vAtmW;")
+          .replace("#include <project_vertex>", "#include <project_vertex>\n{ vec4 aw = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\naw = instanceMatrix * aw;\n#endif\nvAtmW = (modelMatrix * aw).xyz; }");
+        sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\n" + PARS).replace("#include <fog_fragment>", "#include <fog_fragment>" + FS); };
+      m.customProgramCacheKey = () => key + "|atm1"; m.needsUpdate = true; } });
+  }
+  // 빛줄기: 해 쪽으로 기운 띠 56개. 보는 곳 둘레에 흩고, 상자 밖은 지움. 해 높이 2~30°에서만
+  const NB = 56, bgeo = new THREE.InstancedBufferGeometry();
+  bgeo.setAttribute("position", new THREE.Float32BufferAttribute([-0.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, -0.5, 1, 0], 3)); bgeo.setIndex([0, 1, 2, 0, 2, 3]);
+  const ia = new Float32Array(NB * 4); let sd0 = 7;
+  const rnd = () => (sd0 = (sd0 * 16807) % 2147483647) / 2147483647;
+  for (let b = 0; b < NB; b++) { const r = Math.sqrt(rnd()), a = rnd() * 6.283; ia.set([r * Math.cos(a), r * Math.sin(a), 0.012 + 0.05 * rnd() * rnd(), rnd()], b * 4); }
+  bgeo.setAttribute("aB", new THREE.InstancedBufferAttribute(ia, 4)); bgeo.instanceCount = NB;
+  const bu = { uC: { value: new THREE.Vector3() }, uR: { value: 1000 }, uCol: { value: new THREE.Color() }, uStr: { value: 0 }, uBox: { value: new THREE.Vector2(half, hv) } };
+  const beams = new THREE.Mesh(bgeo, new THREE.ShaderMaterial({ uniforms: Object.assign(bu, { uSunD: u.uSunD, uT: u.uT, uAtmF: u.uAtmF, uAtmFB: u.uAtmFB, uAtmFS: u.uAtmFS }),
+    vertexShader: `attribute vec4 aB; uniform vec3 uC; uniform float uR; uniform vec3 uSunD; uniform float uT; uniform sampler2D uAtmF; uniform vec4 uAtmFB; uniform vec2 uAtmFS;
+      varying vec2 vUv; varying float vA; varying vec3 vW;
+      void main() {
+        vec2 p = uC.xz + aB.xy * uR + vec2(sin(uT * 0.02 + aB.w * 6.3), cos(uT * 0.017 + aB.w * 5.1)) * uR * 0.06;
+        float fl = uAtmFB.z + uAtmFB.w * texture2D(uAtmF, (p + uAtmFB.xy) / uAtmFS).r;
+        vec3 A = normalize(uSunD); float len = min(min(uR * (0.7 + 0.9 * aB.w), 1600.0), 220.0 / max(A.y, 0.05));   // 땅에서 220 m 위까지만 (상자 위 하늘로 솟지 않게)
+        vec3 P0 = vec3(p.x, fl + 12.0 + 50.0 * fract(aB.w * 7.7), p.y), mid = P0 + A * len * 0.5;   // 땅에서 띄움 (해가 낮으면 띠가 땅에 깔려 보였음)
+        vec3 side = normalize(cross(A, mid - cameraPosition));
+        vec3 w = P0 + A * (position.y * len) + side * (position.x * aB.z * uR * (0.7 + 0.6 * position.y));
+        vUv = vec2(position.x + 0.5, position.y); vW = w;
+        vA = (0.45 + 0.55 * sin(uT * 0.35 + aB.w * 40.0)) * smoothstep(uR * 0.08, uR * 0.35, distance(w, cameraPosition));
+        gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+      }`,
+    fragmentShader: `uniform vec3 uCol; uniform float uStr; uniform vec2 uBox; varying vec2 vUv; varying float vA; varying vec3 vW;
+      void main() {
+        float x = abs(vUv.x - 0.5) * 2.0, e = exp(-x * x * 3.0) * (1.0 - x);
+        float l = smoothstep(0.0, 0.3, vUv.y) * (1.0 - smoothstep(0.5, 1.0, vUv.y));
+        float bx = (1.0 - smoothstep(uBox.x - 60.0, uBox.x, abs(vW.x))) * (1.0 - smoothstep(uBox.y - 60.0, uBox.y, abs(vW.z)));
+        gl_FragColor = vec4(uCol * e * l * bx * vA * uStr, 1.0);
+      }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+  beams.frustumCulled = false; beams.renderOrder = 3; beams.name = "빛줄기"; scene.add(beams);
+  // 해 뜨는 시각(분): 계절마다 한 번 셈
+  const SR = {};
+  const st = { mist: 0, beam: 0 };
+  const toOut = c => c.clone().convertLinearToSRGB();   // 대기는 화면 색(sRGB)에 섞음
+  function light(sdFn, sd, day, dusk, bg, season, minute) {
+    if (SR[season] == null) { let m = 0; while (m < 720 && sdFn(m).el <= 0) m += 5; SR[season] = m; }
+    const sr = SR[season], morn = Math.exp(-(((minute - (sr + 45)) / 95) ** 2));   // 해 뜬 뒤 45분에 가장 짙고 2~3시간 뒤 걷힘
+    st.mist = [0.62, 0.66, 0.85, 0.55][season] * Math.max(morn, 0.4 * (1 - day));
+    st.beam = smooth(1.5, 6, sd.el) * (1 - smooth(14, 30, sd.el)) * (0.55 + st.mist);
+    u.uHaze.value.copy(toOut(bg.clone().lerp(srgb(0.66, 0.76, 0.88), 0.45 * day)));
+    const warm = srgb(1.0, 0.72, 0.45);
+    u.uSunG.value.copy(toOut(warm.clone().multiplyScalar(0.10 * day + 0.45 * dusk)));
+    u.uMist.value.copy(toOut(srgb(0.16, 0.19, 0.26).lerp(srgb(0.93, 0.94, 0.95), day).lerp(srgb(1.0, 0.88, 0.76), dusk * 0.7)));
+    u.uSunD.value.copy(sd.v);
+    u.uAtmA.value.y = 0.22 + 0.13 * day;
+    bu.uCol.value.copy(srgb(1.0, 0.86, 0.62).lerp(srgb(1.0, 0.95, 0.85), smooth(6, 25, sd.el)));
+  }
+  function tick(dt) {
+    u.uT.value += dt;
+    const dist = camera.position.distanceTo(controls.target);
+    u.uAtmA.value.x = clamp(dist * 2.5, 1800, 24000);
+    u.uAtmB.value.y = S.under ? 0 : st.mist;
+    bu.uC.value.copy(controls.target); bu.uR.value = clamp(dist * 0.75, 250, 3200);
+    bu.uStr.value = S.under ? 0 : 0.16 * st.beam; beams.visible = bu.uStr.value > 0.002;
+  }
+  return { u, attach, light, tick, beams, st };
+})();
+
 // ───────────────────────── 지형
 function normalsOf(h) {
   const n = new Float32Array(nu * nv * 3);
@@ -188,23 +289,67 @@ terrain.name = "지형";
 scene.add(terrain);
 
 // ───────────────────────── 물 (하천·연못): 점군이 안 찍힌 골짜기 바닥, 수면 높이는 water.f32
+let WATER_U = null;
 const water = await (async () => {
   let w; try { w = new Float32Array(await getBuf("water.f32")); } catch { return null; }
-  const { nu, nv, half, step } = meta, hv = meta.L / 2, pos = [], idx = [], id = new Int32Array(nu * nv).fill(-1);
+  const { nu, nv, half, step } = meta, hv = meta.L / 2, pos = [], dep = [], idx = [], id = new Int32Array(nu * nv).fill(-1);
   // 물 칸과 그 둘레 한 칸까지 (가장자리는 이웃 수면 높이로) → 물가가 지형 속으로 들어가 끊김 없이 보임
   const lvl = (i, j) => { let s = 0, n = 0; for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= nv || jj >= nu) continue; const x = w[ii * nu + jj]; if (Number.isFinite(x)) { s += x; n++; } } return n ? s / n : NaN; };
   for (let i = 0; i < nv; i++) for (let j = 0; j < nu; j++) {
     const y = lvl(i, j); if (!Number.isFinite(y)) continue;
     id[i * nu + j] = pos.length / 3; pos.push(-half + j * step, y, -hv + i * step);
+    dep.push(Number.isFinite(w[i * nu + j]) ? y - hNow[i * nu + j] : -0.3);   // 물 깊이 (둘레 한 칸은 물가)
   }
   for (let i = 0; i < nv - 1; i++) for (let j = 0; j < nu - 1; j++) {
     const a = id[i * nu + j], b = id[i * nu + j + 1], c = id[(i + 1) * nu + j + 1], d = id[(i + 1) * nu + j];
     if (a >= 0 && b >= 0 && c >= 0 && d >= 0) idx.push(a, d, c, a, c, b);
   }
   if (!idx.length) return null;
-  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: srgb(0.16, 0.30, 0.34), roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.9 }));
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("aD", new THREE.Float32BufferAttribute(dep, 1)); g.setIndex(idx); g.computeVertexNormals();
+  // 물: 잔물결(여러 방향 물결을 겹쳐 시간에 따라 흐름) + 비스듬히 볼수록 하늘이 비침 + 해 반짝임 + 물가는 얕은 색·투명
+  //  계절: 여름은 녹조 낀 초록, 겨울은 가장자리부터 얼음
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.06, metalness: 0, transparent: true });
+  const wu = { uDeep: { value: new THREE.Color() }, uShal: { value: new THREE.Color() }, uSky: { value: new THREE.Color() }, uIce: { value: 0 }, uT: ATM.u.uT };
+  mat.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, wu);
+    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute float aD; varying float vD; varying vec2 vWP;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvD = aD; vWP = (modelMatrix * vec4(position, 1.0)).xz;");
+    sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>
+      uniform vec3 uDeep; uniform vec3 uShal; uniform vec3 uSky; uniform float uIce; uniform float uT; varying float vD; varying vec2 vWP;
+      float whs(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float wvn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(whs(i), whs(i + vec2(1.0, 0.0)), f.x), mix(whs(i + vec2(0.0, 1.0)), whs(i + vec2(1.0, 1.0)), f.x), f.y); }
+      float wh(vec2 p) {   // 물결 높이: 비틀린 잡음 네 겹, 겹마다 방향을 돌리고 다른 속도로 흐름
+        vec2 q = p + vec2(wvn(p * 0.04 + uT * 0.03), wvn(p * 0.04 + 7.3 - uT * 0.02)) * 20.0;
+        float h = 0.0, a = 0.5, k = 0.3;
+        for (int i = 0; i < 4; i++) { h += a * wvn(q * k + vec2(uT * 0.3, uT * 0.2) * (1.0 + float(i) * 0.6)); k *= 2.13; a *= 0.5; q = mat2(0.8, -0.6, 0.6, 0.8) * q; }
+        return h; }
+      vec2 wgrad(vec2 p) { float e = 0.12;
+        vec2 g = vec2(wh(p + vec2(e, 0.0)) - wh(p - vec2(e, 0.0)), wh(p + vec2(0.0, e)) - wh(p - vec2(0.0, e))) / (2.0 * e);
+        return g * 0.16 * (0.35 + 1.1 * wvn(p * 0.015 + uT * 0.01)); }   // 잔잔한 곳·물결 이는 곳이 섞임`)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+      float sh = smoothstep(0.0, 0.6, vD), ice = uIce * (1.0 - 0.75 * smoothstep(0.4, 2.5, vD));   // 지형 점군이 수면을 찍은 곳이 많아 깊이는 물가 판정에만 씀
+      diffuseColor.rgb = mix(uShal, uDeep, sh);
+      diffuseColor.a = mix(0.4, 0.93, smoothstep(-0.3, 0.4, vD));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.82, 0.86), ice); diffuseColor.a = mix(diffuseColor.a, 0.97, ice);`)
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+      { float fd = 1.0 / (1.0 + length(vViewPosition) / 350.0);   // 멀면 물결을 줄여 자글거림 막음
+        vec2 g = wgrad(vWP) * fd * (1.0 - ice);
+        normal = normalize(normal + (viewMatrix * vec4(-g.x, 0.0, -g.y, 0.0)).xyz); }`)
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+      { float fr = 0.03 + 0.97 * pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 5.0);
+        diffuseColor.rgb *= 1.0 - fr * 0.8;
+        totalEmissiveRadiance += uSky * fr * (1.0 - 0.8 * ice); }`)
+      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.45, ice);");
+  };
+  const m = new THREE.Mesh(g, mat);
   m.receiveShadow = true; m.name = "물"; m.renderOrder = 1; scene.add(m);
+  WATER_U = { set(season, day, dusk) {
+    wu.uDeep.value.copy(season === 1 ? srgb(0.06, 0.15, 0.12) : srgb(0.05, 0.12, 0.15));
+    wu.uShal.value.copy(season === 1 ? srgb(0.22, 0.30, 0.20) : srgb(0.26, 0.28, 0.24));
+    wu.uSky.value.copy(srgb(0.04, 0.06, 0.10).lerp(srgb(0.55, 0.68, 0.82), day).lerp(srgb(0.95, 0.66, 0.45), dusk * 0.7));
+    wu.uIce.value = season === 3 ? 0.7 : 0;
+  } };
   return m;
 })();
 
@@ -1315,6 +1460,8 @@ function applyLight() {
   moon.intensity = 0.55 * (1 - day);
   const bg = C_NIGHT.clone().lerp(C_DAY, day).lerp(C_DUSK, dusk * 0.6);
   scene.background = bg;
+  ATM.light(m => sunDir(se.day, m), sd, day, dusk, bg, S.season, S.minute);
+  if (WATER_U) WATER_U.set(S.season, day, dusk);
   document.body.classList.toggle("night", day < 0.35);
   TMAT.win.emissiveIntensity = day < 0.5 ? 1.4 * (1 - day * 2) : 0;
   BU.uNight.value = 1 - smooth(0.15, 0.6, day);
@@ -1514,7 +1661,8 @@ function infoHtml() {
     <tr><td>영상</td><td>${meta.src.ortho}. 계절 색은 영상에 색을 입힌 것</td></tr>
     <tr><td>건물</td><td>${fmt(meta.bldg || 0, 0)}동. ${meta.src.bldg}. 바닥은 둘레 지형 가장 낮은 곳</td></tr>
     <tr><td>나무</td><td>${fmt(meta.trees, 0)}그루. ${meta.src.trees}</td></tr>
-    ${meta.water ? `<tr><td>물</td><td>${meta.water.src}, ${fmt(meta.water.m2, 0)} m². 실제 물길·수위와 다를 수 있음</td></tr>` : ""}
+    ${meta.water ? `<tr><td>물</td><td>${meta.water.src}, ${fmt(meta.water.m2, 0)} m². 잔물결·하늘 비침은 그림 효과, 겨울은 물가부터 얼음. 실제 물길·수위와 다를 수 있음</td></tr>` : ""}
+    <tr><td>안개·빛줄기</td><td>골짜기 바닥에서 약 30 m 안에 안개. 해 뜬 뒤 45분에 가장 짙고 2~3시간 뒤 걷힘(가을 가장 짙음). 빛줄기는 해 높이 2~30°에서만. 그림 효과이며 기상 자료가 아님</td></tr>
     ${meta.vw3d ? `<tr><td>3D 모델</td><td>${meta.src.vw3d}. 삼각형 ${fmt(meta.vw3d.tri, 0)}개, 사진 ${fmt(meta.vw3d.img, 0)}장. 모델이 없는 건물 ${fmt((meta.bldg || 0) - meta.vw3d.bldgVw, 0)}동은 건축물정보 바닥 모양으로 그림</td></tr>` : ""}
     ${meta.roads ? `<tr><td>도로</td><td>${fmt(meta.roads.km, 1)} km. ${meta.src.roads}</td></tr>` : ""}
     <tr><td>구조물</td><td>${meta.src.bim.join(", ")}. Revit 모델을 0.2~0.3 m 격자로 줄임. 가시설(흙막이·버팀보)은 공사 중 임시라 뺌</td></tr>
@@ -1532,7 +1680,8 @@ function infoHtml() {
     <tr><td>나무</td><td>${fmt(meta.trees, 0)}그루. ${meta.src.trees}. 침엽·활엽은 높이와 수관폭 비율로 나눈 추정. 카메라에서 280 m 안(최대 5,000그루)은 가지·잎 다발로 자세히, 900 m 안은 잎 다발 수를 줄이고, 그 밖은 더 줄인 같은 모양. 겨울 활엽수는 잎 없는 가지. 완공 모습에서는 깎기·쌓기·구조물 자리 나무를 뺌</td></tr>
     <tr><td>구조물</td><td>${meta.src.bim.join(", ")}. Revit 모델을 0.2~0.25 m 격자로 줄임. 강연선·배수관 등 속 부재는 뺌</td></tr>
     <tr><td>터널 라이닝</td><td>${meta.lining ? meta.lining.src : ""}. 이 단면을 선형·계획고를 따라 3 m 간격으로 이어 그림 (BIM 라이닝을 줄이면 단면이 우글거려 쓰지 않음). 갱구부는 BIM. 갱구에서 지형이 이 단면 안에 들어오는 칸은 비워 터널 입구를 뚫음</td></tr>
-    <tr><td>물</td><td>${meta.water ? meta.water.src + ", " + fmt(meta.water.m2, 0) + " m²" : "없음"}. 실제 물길과 다를 수 있음</td></tr>
+    <tr><td>물</td><td>${meta.water ? meta.water.src + ", " + fmt(meta.water.m2, 0) + " m²" : "없음"}. 잔물결·하늘 비침은 그림 효과, 겨울은 물가부터 얼음. 실제 물길과 다를 수 있음</td></tr>
+    <tr><td>안개·빛줄기</td><td>골짜기 바닥에서 약 30 m 안에 안개. 해 뜬 뒤 45분에 가장 짙고 2~3시간 뒤 걷힘(가을 가장 짙음). 빛줄기는 해 높이 2~30°에서만. 그림 효과이며 기상 자료가 아님</td></tr>
     <tr><td>궤도</td><td>${meta.src.track}. 표준횡단면도 단면(콘크리트 도상, 레일 ±753.5 mm, 레일 윗면 F.L + 784 mm)</td></tr>
     <tr><td>높이</td><td>BIM·계획고는 가표고(실제 EL + 100 m) → 모두 100 m 내려 점군 지형(실제 EL)과 맞춤</td></tr>
     <tr><td>해</td><td>위도 ${fmt(LAT, 3)}°, 경도 ${fmt(LON, 3)}°, 계절 대표일(3/20·6/21·9/23·12/22), 한국 표준시</td></tr>
@@ -1755,12 +1904,14 @@ function loop(now) {
   }
   if (!(SIM && SIM.cam === "cab")) controls.update();   // 운전실: 화면 회전 장치의 최대 각(88°)이 수평으로 보는 카메라를 약 3 m 위로 밀어 라이닝 천장에 붙였음
   fitShadow(false);
+  ATM.tick(dt);
   TREES.update(camera.position, S, false);
   drawLabels(); drawScale();
   renderer.render(scene, camera);
   requestAnimationFrame(loop);
 }
 
+ATM.attach(scene);
 setSeason(S.season);
 setPlan(true);
 if (meta.underDefault) setUnder(true);
@@ -1769,4 +1920,4 @@ goView(VIEWS[0]);
 $("load").remove();
 requestAnimationFrame(loop);
 const look = (tg, pos) => { S.follow = false; tween = { t0: performance.now(), d: 600, p0: camera.position.clone(), q0: controls.target.clone(), p1: new THREE.Vector3(...pos), q1: new THREE.Vector3(...tg) }; };
-window.DIORAMA = { AU, simStart, simEnd, get SIM() { return SIM; }, renderer, TREES, S, scene, camera, controls, meta, goView, VIEWS, setPlan, setUnder, setSeason, applyLight, look, CARS3D, hBil };
+window.DIORAMA = { AU, simStart, simEnd, get SIM() { return SIM; }, renderer, TREES, S, scene, camera, controls, meta, goView, VIEWS, setPlan, setUnder, setSeason, applyLight, look, CARS3D, hBil, ATM };
