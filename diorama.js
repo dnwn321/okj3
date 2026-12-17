@@ -239,6 +239,10 @@ function terrainIndex(h) {
       if (g0 && k >= p0 - 8 && k <= p0 + 40) Rk = Math.max(Rk, k <= a ? 5.85 : R);
       if (g1 && k <= p1 + 8 && k >= p1 - 40) Rk = Math.max(Rk, k >= b ? 5.85 : R);
     }
+    for (const [s0, s1] of meta.boxT || []) {   // 강릉: 박스(개착·비개착) 입구도 뚫음
+      const a = s0 - meta.sta0, b = s1 - meta.sta0;
+      if ((k >= a - 8 && k <= a + 15) || (k <= b + 8 && k >= b - 15)) Rk = Math.max(Rk, R);
+    }
     if (!Rk) continue;
     for (let j = 0; j < nu; j++) {
       const dx = -half + j * step - TR.u[k]; if (Math.abs(dx) > Rk) continue;
@@ -421,7 +425,8 @@ const HW = i => meta.double ? meta.hw[clamp(Math.round(i), 0, NT - 1)] : 0;   //
   window.__LIN = [];
   let i = 0;
   // 개착 정거장 구간은 박스 구조물(BIM)이라 라이닝을 그리지 않음 (옥정포천 204 정거장)
-  const noLin = k => meta.zones.some(z => z.kind === "S" && /정거장/.test(z.name) && meta.sta0 + k >= z.s0 && meta.sta0 + k <= z.s1);
+  const noLin = k => meta.zones.some(z => z.kind === "S" && /정거장/.test(z.name) && meta.sta0 + k >= z.s0 && meta.sta0 + k <= z.s1)
+    || (meta.boxT || []).some(([a, b]) => meta.sta0 + k >= a && meta.sta0 + k <= b);   // 강릉: 개착·비개착 박스 구간도 박스 BIM
   const isT = k => TRK.k[k] === "T" && !noLin(k);
   while (i < NT - 1) {
     if (!isT(i)) { i++; continue; }
@@ -1567,6 +1572,7 @@ function setPlan(on) {
   for (const m of structMeshes) m.visible = on;
   trackGrp.visible = on; train.visible = on;
   buildWalls(h); layoutTrees();
+  if (CUT) CUT.refresh();   // 자른 면 흙 높이도 바뀐 지형으로
 }
 function setUnder(on) {
   S.under = on; $("t-under").classList.toggle("on", on);
@@ -1638,7 +1644,8 @@ function pick(e) {
   mouse.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(mouse, camera);
   const objs = [...(S.plan ? structMeshes.filter(m => S.under || m.userData.kind !== "터널") : []), ...(S.under ? [] : [terrain, ...(bldgMesh ? [bldgMesh] : []), ...(roadMesh ? [roadMesh] : []), ...(vwMesh ? [vwMesh] : []), ...(LAND ? LAND.grp.children : []), ...(CARS3D ? CARS3D.grp.children : [])])];
-  return ray.intersectObjects(objs, false)[0];
+  const hs = ray.intersectObjects(objs, false);
+  return CUT && CUT.on ? hs.find(h => CUT.plane.distanceToPoint(h.point) >= -0.05) : hs[0];   // 잘려 나간 쪽은 누르지 않음
 }
 canvas.addEventListener("click", e => {
   if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
@@ -1648,7 +1655,7 @@ canvas.addEventListener("click", e => {
   const side = Math.abs(off) < 0.5 ? "선로 중심" : `중심에서 ${off > 0 ? "오른쪽" : "왼쪽"} ${fmt(Math.abs(off), 1)} m`;
   const el = p.y + meta.Y0;
   let h = "";
-  if (hit.object === terrain) h = `<b>${meta.groundTxt ? meta.groundTxt : meta.planSame ? "지형 (SRTM 30 m)" : S.plan ? "계획 지형" : "드론 점군 지형"}</b><br>EL ${fmt(el, 2)} m`;
+  if (hit.object === terrain) h = `<b>${S.plan && !meta.planSame ? "계획 지형" : meta.groundTxt ? meta.groundTxt : meta.planSame ? "지형 (SRTM 30 m)" : "드론 점군 지형"}</b><br>EL ${fmt(el, 2)} m`;
   else if (hit.object === vwMesh) { const sg = vwMesh.userData.segs.find(q => hit.face.a >= q.v0 && hit.face.a < q.v0 + q.nv); h = `<b>${sg ? sg.k : "건물"}</b> <span style="color:#5f5a52">브이월드 3D 모델</span><br>EL ${fmt(hit.point.y + meta.Y0, 1)} m`; }
   else if (hit.object === roadMesh) { const r = ROADS[roadMesh.userData.fr[hit.faceIndex]]; h = `<b>${r.nm || "도로"}</b> <span style="color:#5f5a52">${meta.roadimg ? "수치지도 · 정사영상 2024" : "OSM"}</span><br>차도 폭 약 ${fmt(r.w, 1)} m · ${r.ln}차로${r.ow ? " · 일방" : ""}${r.sw ? ` · 보도 ${fmt(r.sw, 1)} m` : ""}`; }
   else if (hit.object.userData.kind === "하우스") h = `<b>비닐하우스</b> <span style="color:#5f5a52">정사영상 2024에서 찾음 · 동 폭·길이 추정</span><br>바닥 EL ${fmt(el, 1)} m`;
@@ -1667,6 +1674,184 @@ canvas.addEventListener("dblclick", e => {
   const off = camera.position.clone().sub(controls.target), d = Math.max(60, off.length() * 0.4);
   tween = { t0: performance.now(), d: 900, p0: camera.position.clone(), q0: controls.target.clone(), p1: hit.point.clone().add(off.normalize().multiplyScalar(d)), q1: hit.point.clone() };
 });
+
+// ───────────────────────── 단면 자르기: 면 고르기(횡단·종단·수평·누른 면) → 자르기 → 막대·손잡이·[ ] 키로 옮기기
+//   자른 면의 흙은 지형 높이로 채워 그림(횡단·종단·수평). 구조물·건물은 속이 빈 채로 잘림. 흙 색은 표현용이며 지층 조사 결과가 아님
+var CUT = null;
+CUT = (() => {
+  const st = { on: false, mode: "횡단", n0: new THREE.Vector3(0, 0, 1), d: 0, flip: false, picking: false, lo: -hv, hi: hv, poly: [] };
+  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  const ACC = srgb(0.48, 0.23, 0.18);
+  const capMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide, emissive: srgb(0.16, 0.13, 0.10), polygonOffset: true, polygonOffsetFactor: -1 });
+  const cap = new THREE.Mesh(new THREE.BufferGeometry(), capMat); cap.visible = false; cap.receiveShadow = true; scene.add(cap);
+  const fillMat = new THREE.MeshBasicMaterial({ color: ACC, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false });
+  const lineMat = new THREE.LineBasicMaterial({ color: ACC });
+  fillMat.userData.noAtm = lineMat.userData.noAtm = true;
+  const fill = new THREE.Mesh(new THREE.BufferGeometry(), fillMat); fill.renderOrder = 6; fill.visible = false; scene.add(fill);
+  const outline = new THREE.LineLoop(new THREE.BufferGeometry(), lineMat); outline.renderOrder = 6; outline.visible = false; scene.add(outline);
+  const hMat = new THREE.MeshBasicMaterial({ color: ACC, depthTest: false }); hMat.userData.noAtm = true;
+  const handle = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), hMat); handle.renderOrder = 7; handle.visible = false; scene.add(handle);
+  const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.6, 16), hMat); arrow.renderOrder = 7; handle.add(arrow);
+
+  // 화면 요소 (index.html을 고치지 않고 여기서 만듦: 현장별 게시본 index가 달라도 같이 들어감)
+  const css = document.createElement("style");
+  css.textContent = `#cut { left: calc(12px + var(--togw, 96px) + 8px); top: 78px; padding: 6px; width: 236px; display: flex; flex-direction: column; gap: 5px; }
+  #cut[hidden] { display: none; } #cut .row { display: flex; gap: 2px; flex-wrap: wrap; align-items: center; } #cut input { width: 100%; accent-color: var(--acc); }
+  #cut .val { flex: 1; font-weight: 600; } #cut .hint { color: var(--sub); font-size: 11.5px; line-height: 1.4; }`;
+  document.head.appendChild(css);
+  const btn = document.createElement("button"); btn.id = "t-cut"; btn.textContent = "단면 자르기"; btn.title = "면을 골라 모형을 자르고 속을 봅니다";
+  $("tog").appendChild(btn);
+  const box = document.createElement("div"); box.id = "cut"; box.className = "pn"; box.hidden = true;
+  box.innerHTML = `<div class="row"><button data-m="횡단" class="on" title="선로를 가로질러 자름 (상자 축에 직각)">횡단</button><button data-m="종단" title="선로 방향으로 세로로 자름">종단</button><button data-m="수평" title="높이(EL)로 수평으로 자름">수평</button><button data-m="면" title="누른 면과 같은 방향으로 자름">면 고르기</button></div>
+  <input id="cut-r" type="range" min="0" max="2000" value="1000" aria-label="자른 면 옮기기">
+  <div class="row"><span class="val num" id="cut-v"></span><button id="cut-flip" title="반대쪽을 남김">반대쪽</button></div>
+  <div class="hint" id="cut-h"></div>`;
+  document.body.appendChild(box);
+  const HINT = "막대나 빨간 손잡이를 끌어 옮깁니다. [ ] 키 2 m씩, Shift는 10 m씩";
+
+  const center = new THREE.Vector3(0, (base + Math.max(...TRK.y)) / 2, 0);
+  const yTop = () => { let m = -1e9; const h = S.plan ? hPlan : hNow; for (let k = 0; k < h.length; k += 7) if (h[k] > m) m = h[k]; return Math.max(m, ...TRK.y) + 60; };
+  const hAt = (u, v) => {   // 지금 보이는 지형 높이 (완공 모습이면 계획 지형)
+    const h = S.plan ? hPlan : hNow, x = clamp((u + half) / step, 0, nu - 1.001), z = clamp((v + hv) / step, 0, nv - 1.001), j = Math.floor(x), i = Math.floor(z), fx = x - j, fz = z - i;
+    return (h[i * nu + j] * (1 - fx) + h[i * nu + j + 1] * fx) * (1 - fz) + (h[(i + 1) * nu + j] * (1 - fx) + h[(i + 1) * nu + j + 1] * fx) * fz;
+  };
+  function boxPoly(n, d) {   // 상자(지형 위 60 m까지)와 면이 만나는 다각형
+    const yt = yTop(), xs = [-half, half], ys = [base, yt], zs = [-hv, hv], P = [];
+    const C8 = []; for (const x of xs) for (const y of ys) for (const z of zs) C8.push(new THREE.Vector3(x, y, z));
+    const E = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+    for (const [a, b] of E) { const da = n.dot(C8[a]) - d, db = n.dot(C8[b]) - d; if ((da <= 0 && db >= 0) || (da >= 0 && db <= 0)) { if (Math.abs(da - db) < 1e-9) continue; P.push(C8[a].clone().lerp(C8[b], da / (da - db))); } }
+    if (P.length < 3) return [];
+    const c = P.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / P.length);
+    const t1 = new THREE.Vector3().crossVectors(n, Math.abs(n.y) < 0.9 ? UP : new THREE.Vector3(1, 0, 0)).normalize(), t2 = new THREE.Vector3().crossVectors(n, t1);
+    P.sort((a, b) => Math.atan2(b.clone().sub(c).dot(t2), b.clone().sub(c).dot(t1)) - Math.atan2(a.clone().sub(c).dot(t2), a.clone().sub(c).dot(t1)));
+    return P;
+  }
+  function range() {   // 면을 옮길 수 있는 범위 (상자 모서리를 법선에 투영)
+    const yt = yTop(); let lo = 1e9, hi = -1e9;
+    for (const x of [-half, half]) for (const y of [base, yt]) for (const z of [-hv, hv]) { const s = st.n0.dot(new THREE.Vector3(x, y, z)); lo = Math.min(lo, s); hi = Math.max(hi, s); }
+    st.lo = lo + 0.5; st.hi = hi - 0.5;
+  }
+  function soil(d) { const c0 = srgb(0.40, 0.31, 0.22), c1 = srgb(0.58, 0.49, 0.38), c2 = srgb(0.50, 0.47, 0.43), cc = new THREE.Color(); if (d < 3) cc.lerpColors(c0, c1, Math.max(0, d) / 3); else cc.lerpColors(c1, c2, smooth(3, 40, d)); return cc; }
+  function buildCap() {
+    const n = st.n0, P = [], Cc = [], off = (st.flip ? -1 : 1) * 0.03;
+    const push = (x, y, z, dep) => { P.push(x + n.x * off, y + n.y * off, z + n.z * off); const c = soil(dep); Cc.push(c.r, c.g, c.b); };
+    if (Math.abs(n.y) < 0.02) {   // 세로 면: 지형 높이 → 바닥
+      const nh = new THREE.Vector3(n.x, 0, n.z).normalize(), t = new THREE.Vector3(-nh.z, 0, nh.x), p0 = nh.clone().multiplyScalar(st.d / Math.hypot(n.x, n.z));
+      let t0 = 1e9, t1 = -1e9; for (const q of st.poly) { const s = q.clone().sub(p0).dot(t); t0 = Math.min(t0, s); t1 = Math.max(t1, s); }
+      const K = Math.max(2, Math.ceil((t1 - t0) / step));
+      for (let k = 0; k < K; k++) {
+        const sa = t0 + (t1 - t0) * k / K, sb = t0 + (t1 - t0) * (k + 1) / K, a = p0.clone().addScaledVector(t, sa), b = p0.clone().addScaledVector(t, sb);
+        const ha = hAt(a.x, a.z), hb = hAt(b.x, b.z), dz = (ha + hb) / 2 - base;
+        const mid = (h, frac) => h - (h - base) * frac;
+        for (let r = 0; r < 4; r++) {   // 깊이 방향으로 4칸 (흙 색이 깊이에 따라 바뀌게)
+          const f0 = [0, 0.04, 0.25, 0.6][r], f1 = [0.04, 0.25, 0.6, 1][r];
+          const a0 = mid(ha, f0), a1 = mid(ha, f1), b0 = mid(hb, f0), b1 = mid(hb, f1);
+          push(a.x, a0, a.z, ha - a0); push(a.x, a1, a.z, ha - a1); push(b.x, b1, b.z, hb - b1);
+          push(a.x, a0, a.z, ha - a0); push(b.x, b1, b.z, hb - b1); push(b.x, b0, b.z, hb - b0);
+        }
+        void dz;
+      }
+    } else if (Math.abs(n.y) > 0.98) {   // 수평 면: 그 높이보다 땅이 높은 칸
+      const y = st.d / n.y, h = S.plan ? hPlan : hNow, s2 = 2;
+      for (let i = 0; i < nv - s2; i += s2) for (let j = 0; j < nu - s2; j += s2) {
+        const hc = h[(i + 1) * nu + j + 1]; if (!(hc > y)) continue;
+        const u0 = -half + j * step, u1 = u0 + s2 * step, v0 = -hv + i * step, v1 = v0 + s2 * step, dep = hc - y;
+        push(u0, y, v0, dep); push(u1, y, v0, dep); push(u1, y, v1, dep); push(u0, y, v0, dep); push(u1, y, v1, dep); push(u0, y, v1, dep);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3)); g.setAttribute("color", new THREE.Float32BufferAttribute(Cc, 3)); g.computeVertexNormals();
+    cap.geometry.dispose(); cap.geometry = g; cap.visible = st.on && P.length > 0;
+  }
+  function label() {
+    const n = st.n0;
+    if (st.mode === "횡단") return `${staTxt(staAt(st.d))} 부근 횡단`;
+    if (st.mode === "종단") { const i = clamp(Math.round(staAt(st.vRef) - meta.sta0), 0, NT - 1), u = st.d - TRK.u[i]; return `선로 축에서 ${u >= 0 ? "오른쪽" : "왼쪽"} ${fmt(Math.abs(u), 0)} m 종단`; }
+    if (st.mode === "수평") return `EL ${fmt(st.d / n.y + meta.Y0, 1)} m 수평`;
+    return `고른 면에서 ${fmt(st.d - st.d0, 1)} m`;
+  }
+  function apply() {
+    const n = st.flip ? st.n0.clone().negate() : st.n0.clone();
+    plane.normal.copy(n); plane.constant = st.flip ? st.d : -st.d;
+    renderer.clippingPlanes = st.on ? [plane] : [];
+    st.poly = boxPoly(st.n0, st.d);
+    const off = n.clone().multiplyScalar(0.06), pts = st.poly.map(p => p.clone().add(off));
+    outline.geometry.dispose(); outline.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+    const fi = []; for (let k = 1; k < pts.length - 1; k++) fi.push(pts[0], pts[k], pts[k + 1]);
+    fill.geometry.dispose(); fill.geometry = new THREE.BufferGeometry().setFromPoints(fi);
+    const c = pts.length ? pts.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / pts.length) : center.clone();
+    handle.position.copy(c); handle.quaternion.setFromUnitVectors(UP, n); arrow.position.set(0, 1.6, 0);
+    outline.visible = fill.visible = handle.visible = st.on && pts.length > 0;
+    buildCap();
+    $("cut-v").textContent = label();
+    $("cut-r").value = String(Math.round((st.d - st.lo) / Math.max(1e-6, st.hi - st.lo) * 2000));
+  }
+  function setMode(m, n0, p) {
+    st.mode = m; st.picking = false;
+    for (const b of box.querySelectorAll("[data-m]")) b.classList.toggle("on", b.dataset.m === m);
+    st.n0.copy(n0).normalize();
+    range();
+    const ref = p || controls.target;
+    st.d = clamp(st.n0.dot(ref), st.lo, st.hi); st.d0 = st.d; st.vRef = ref.z;
+    st.flip = st.n0.dot(camera.position.clone().sub(ref)) > 0;   // 카메라 쪽을 잘라 내고 먼 쪽을 남김
+    $("cut-h").textContent = HINT;
+    apply();
+  }
+  function setOn(on) {
+    st.on = on; btn.classList.toggle("on", on); box.hidden = !on;
+    box.style.setProperty("--togw", `${$("tog").offsetWidth}px`);
+    if (on) setMode(st.mode === "면" ? "횡단" : st.mode, st.mode === "종단" ? new THREE.Vector3(1, 0, 0) : st.mode === "수평" ? UP.clone() : new THREE.Vector3(0, 0, 1));
+    else { renderer.clippingPlanes = []; cap.visible = outline.visible = fill.visible = handle.visible = false; st.picking = false; }
+  }
+  btn.onclick = () => setOn(!st.on);
+  for (const b of box.querySelectorAll("[data-m]")) b.onclick = () => {
+    const m = b.dataset.m;
+    if (m === "면") { st.picking = true; for (const x of box.querySelectorAll("[data-m]")) x.classList.toggle("on", x === b); $("cut-h").textContent = "자를 면을 누르세요. 지형·구조물·건물 어느 면이든 됩니다"; return; }
+    setMode(m, m === "횡단" ? new THREE.Vector3(0, 0, 1) : m === "종단" ? new THREE.Vector3(1, 0, 0) : UP.clone());
+  };
+  $("cut-r").oninput = e => { st.d = st.lo + (st.hi - st.lo) * (+e.target.value) / 2000; apply(); };
+  $("cut-flip").onclick = () => { st.flip = !st.flip; apply(); };
+  const nudge = dd => { st.d = clamp(st.d + dd, st.lo, st.hi); apply(); };
+  addEventListener("keydown", e => {
+    if (!st.on || e.target.tagName === "INPUT") return;
+    const k = e.shiftKey ? 10 : 2, toward = st.flip ? 1 : -1;   // ] = 남긴 쪽으로 더 들어감
+    if (e.key === "]" || e.key === "}") nudge(-toward * k); else if (e.key === "[" || e.key === "{") nudge(toward * k);
+  });
+  // 면 고르기: 누른 면의 방향으로 그 자리를 자름 (축 가까우면 축에 맞춤)
+  canvas.addEventListener("click", e => {
+    if (!st.on || !st.picking) return;
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+    const hit = pick(e); if (!hit || !hit.face) return;
+    e.stopImmediatePropagation();
+    const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+    for (const a of [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)]) if (Math.abs(n.dot(a)) > 0.996) n.copy(a).multiplyScalar(Math.sign(n.dot(a)));
+    setMode("면", n, hit.point);
+  }, true);
+  // 손잡이 끌기: 화면에서 법선 방향으로 끈 만큼 면을 옮김
+  let drag = null;
+  canvas.addEventListener("pointerdown", e => {
+    if (!st.on || !handle.visible) return;
+    const r = canvas.getBoundingClientRect();
+    mouse.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(mouse, camera);
+    if (!ray.intersectObjects([handle, arrow], false).length) return;
+    const n = plane.normal, p0 = handle.position.clone(), a = p0.clone().project(camera), b = p0.clone().addScaledVector(n, 10).project(camera);
+    const sx = (b.x - a.x) * r.width / 2, sy = -(b.y - a.y) * r.height / 2, l2 = sx * sx + sy * sy;
+    if (l2 < 1) return;
+    drag = { x: e.clientX, y: e.clientY, sx, sy, l2, d0: st.d, sg: st.flip ? -1 : 1 };
+    controls.enabled = false; canvas.setPointerCapture(e.pointerId); e.stopImmediatePropagation();
+  }, true);
+  canvas.addEventListener("pointermove", e => {
+    if (!drag) return;
+    const k = ((e.clientX - drag.x) * drag.sx + (e.clientY - drag.y) * drag.sy) / drag.l2 * 10;   // 손잡이 방향(남긴 쪽 법선)으로 m
+    st.d = clamp(drag.d0 + drag.sg * k, st.lo, st.hi); apply();
+  });
+  const endDrag = () => { if (drag) { drag = null; controls.enabled = true; } };
+  canvas.addEventListener("pointerup", endDrag); canvas.addEventListener("pointercancel", endDrag);
+  // 손잡이 크기: 카메라 거리의 1.2 %
+  (function tick() { if (handle.visible) handle.scale.setScalar(Math.max(0.6, camera.position.distanceTo(handle.position) * 0.012)); requestAnimationFrame(tick); })();
+  return { get on() { return st.on; }, plane, refresh: () => { if (st.on) apply(); } };
+})();
 
 // 제작 기준
 function infoHtml() {
@@ -1690,9 +1875,9 @@ function infoHtml() {
     <tr><td>높이</td><td>BIM은 가표고(실제 EL + 100 m) → 100 m 내려 궤도·지형(실제 EL)과 맞춤</td></tr>
     <tr><td>해</td><td>위도 ${fmt(LAT, 3)}°, 경도 ${fmt(LON, 3)}°, 계절 대표일(3/20·6/21·9/23·12/22), 한국 표준시</td></tr>
   </table>` : `
-    <tr><td>지형</td><td>${meta.src.ground}, σ 2.4 m로 잔물결을 고름. 점군이 없는 칸 ${meta.ground.filledPct}%는 둘레 높이를 부드럽게 평균해 채움. 그 가운데 드론 촬영 범위 밖 ${meta.ground.nodataPct ?? 0}%(주로 시점부 양옆)는 흐린 색으로 칠했고 나무가 없음. EL ${fmt(meta.ground.min, 0)} ~ ${fmt(meta.ground.max, 0)} m</td></tr>
+    <tr><td>지형</td><td>${meta.tool ? `${meta.src.ground}. EL ${fmt(meta.ground.min, 0)} ~ ${fmt(meta.ground.max, 0)} m` : `${meta.src.ground}, σ 2.4 m로 잔물결을 고름. 점군이 없는 칸 ${meta.ground.filledPct}%는 둘레 높이를 부드럽게 평균해 채움. 그 가운데 드론 촬영 범위 밖 ${meta.ground.nodataPct ?? 0}%(주로 시점부 양옆)는 흐린 색으로 칠했고 나무가 없음. EL ${fmt(meta.ground.min, 0)} ~ ${fmt(meta.ground.max, 0)} m`}</td></tr>
     <tr><td>도로</td><td>${meta.src.roads || "없음"}. 국도·지방도는 아스팔트색과 차선, 마을길은 콘크리트색, 농로는 흙색으로 칠함</td></tr>
-    <tr><td>계획 지형</td><td>${meta.src.plan}. 현재 지형과 1 m 넘게 다른 곳만 깎기·쌓기로 봄. 터널 구간 위 산은 현재 지형 그대로</td></tr>
+    <tr><td>계획 지형</td><td>${meta.src.plan}. 현재 지형과 ${meta.tool ? "0.5" : "1"} m 넘게 다른 곳만 깎기·쌓기로 봄. 터널 구간 위 산은 현재 지형 그대로</td></tr>
     <tr><td>영상</td><td>${meta.src.ortho}. 계절 색은 영상에 색을 입힌 것</td></tr>
     ${meta.landuse ? `<tr><td>논·밭·하우스</td><td>논 ${fmt(meta.landuse.paddy, 0)}필지 · 밭 ${fmt(meta.landuse.field, 0)}필지 (계절마다 색 바꿈), 논두렁 ${fmt(meta.landuse.leveeKm, 1)} km, 담장 ${fmt(meta.landuse.wallKm, 1)} km, 비닐하우스 ${fmt(meta.landuse.gh, 0)}동 (${fmt(meta.landuse.ghM2, 0)} m²). ${meta.landuse.src}. 어두운 색 하우스 일부는 못 찾음</td></tr>` : ""}
     ${meta.cars ? `<tr><td>차</td><td>${fmt(CARS3D ? CARS3D.n : meta.cars.n, 0)}대 (달리는 차 ${fmt(CARS3D ? CARS3D.nMove : 0, 0)}대). ${meta.cars.src}. 차로는 노면 사진의 흰 차선을 40 m 구간마다 찾아 정하고(중앙선에서 몇 번째 차로인지로 이어 감), 차선을 못 찾은 도로는 차로 수·폭으로 정함. 사진에서 차로 위에 있던 차가 그 차로를 따라 달리고(큰길 50, 중로 40, 그 밖 30 km/h, 차마다 ±10 %), 앞차와 2 m 넘게 띄워 섬. 교차로 신호는 없어 가로지르는 차끼리 잠깐 겹칠 수 있음. 가장자리·골목 차는 주차로 세워 두고, 달리는 차로에 걸친 서 있는 차는 뺌. 밤에는 전조등·미등</td></tr>` : ""}
@@ -1702,12 +1887,12 @@ function infoHtml() {
     <tr><td>물</td><td>${meta.water ? meta.water.src + ", " + fmt(meta.water.m2, 0) + " m²" : "없음"}. 잔물결·하늘 비침은 그림 효과, 겨울은 물가부터 얼음. 실제 물길과 다를 수 있음</td></tr>
     <tr><td>안개·빛줄기</td><td>골짜기 바닥에서 약 30 m 안에 안개. 해 뜬 뒤 45분에 가장 짙고 2~3시간 뒤 걷힘(가을 가장 짙음). 빛줄기는 해 높이 2~30°에서만. 그림 효과이며 기상 자료가 아님</td></tr>
     <tr><td>궤도</td><td>${meta.src.track}. 표준횡단면도 단면(콘크리트 도상, 레일 ±753.5 mm, 레일 윗면 F.L + 784 mm)</td></tr>
-    <tr><td>높이</td><td>BIM·계획고는 가표고(실제 EL + 100 m) → 모두 100 m 내려 점군 지형(실제 EL)과 맞춤</td></tr>
+    <tr><td>높이</td><td>BIM·계획고는 가표고(실제 EL + 100 m) → 모두 100 m 내려 ${meta.tool ? "궤도(실제 EL)" : "점군 지형(실제 EL)"}과 맞춤</td></tr>
     <tr><td>해</td><td>위도 ${fmt(LAT, 3)}°, 경도 ${fmt(LON, 3)}°, 계절 대표일(3/20·6/21·9/23·12/22), 한국 표준시</td></tr>
   </table>`}
   <h3>보기</h3>
   <ul>
-    <li>완공 모습: 끄면 ${meta.planSame ? "지형·건물만" : "드론 점군 지형만"} 보입니다.</li>
+    <li>완공 모습: 끄면 ${meta.planSame ? "지형·건물만" : meta.tool ? "공사 전 지형만" : "드론 점군 지형만"} 보입니다.</li>
     <li>지하 보기: 지형을 비춰 터널 라이닝과 열차를 봅니다.</li>${LAND || CARS3D ? `
     <li>원지형 보기: 이전 버전 화면. 지도 사진 그대로 보고(노면 사진 속 차 포함), 3D 차·비닐하우스·담장·논두렁·논밭 계절 색을 끕니다.</li>` : ""}
     <li>지형·부재를 누르면 EL·측점·선로 중심에서 떨어진 거리가 나옵니다.</li>
@@ -1715,7 +1900,7 @@ function infoHtml() {
     <li>옆면 흙색은 깊이에 따라 칠한 표현이며 지층 조사 결과가 아닙니다.</li>
   </ul>
   <p class="warn">참고용 자료입니다. 설계도서·측량·현장 확인과 대조해 활용하세요. ${METRO ? meta.veh.name + " 형태" : "고속열차 형태"}의 단순 모형이며 실제 차량 치수·도색과 다를 수 있습니다.</p>
-  <p style="color:#5f5a52;font-size:11px">자료 만든 날 ${meta.built} · ${meta.planSame ? "tools/diorama_build_okj.py" : "tools/diorama_build.py"}</p>`;
+  <p style="color:#5f5a52;font-size:11px">자료 만든 날 ${meta.built} · ${meta.tool || (meta.planSame ? "tools/diorama_build_okj.py" : "tools/diorama_build.py")}</p>`;
 }
 $("info").innerHTML = infoHtml();
 $("b-info").onclick = () => { const o = $("info").style.display === "block"; $("info").style.display = o ? "none" : "block"; $("b-info").classList.toggle("on", !o); };
