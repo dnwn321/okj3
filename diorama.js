@@ -1731,6 +1731,30 @@ CUT = (() => {
     for (const x of [-half, half]) for (const y of [base, yt]) for (const z of [-hv, hv]) { const s = st.n0.dot(new THREE.Vector3(x, y, z)); lo = Math.min(lo, s); hi = Math.max(hi, s); }
     st.lo = lo + 0.5; st.hi = hi - 0.5;
   }
+  // 속이 빈 땅속 구조물(정거장·개착·환기구·작업구): 칸마다 구조물 바닥~지붕 높이. 자른 면에 흙을 채우지 않음
+  const HOLLOW = /정거장|개착|환기구|작업구/, vLo = new Float32Array(nu * nv).fill(NaN), vHi = new Float32Array(nu * nv).fill(NaN);
+  let nVoid = 0;
+  for (const m of structMeshes) {
+    if (!HOLLOW.test(m.userData.kind || "")) continue;
+    const P = m.geometry.attributes.position.array, I = m.geometry.index.array;
+    for (let t = 0; t < I.length; t += 3) {
+      const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3, ax = P[a], az = P[a + 2], bx = P[b], bz = P[b + 2], cx = P[c], cz = P[c + 2];
+      const den = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz); if (Math.abs(den) < 1e-6) continue;   // 세로 벽은 넘김
+      const y0 = Math.min(P[a + 1], P[b + 1], P[c + 1]), y1 = Math.max(P[a + 1], P[b + 1], P[c + 1]);
+      const j0 = Math.max(0, Math.ceil((Math.min(ax, bx, cx) + half) / step)), j1 = Math.min(nu - 1, Math.floor((Math.max(ax, bx, cx) + half) / step));
+      const i0 = Math.max(0, Math.ceil((Math.min(az, bz, cz) + hv) / step)), i1 = Math.min(nv - 1, Math.floor((Math.max(az, bz, cz) + hv) / step));
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        const x = -half + j * step, z = -hv + i * step, l1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / den, l2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / den;
+        if (l1 < -1e-4 || l2 < -1e-4 || l1 + l2 > 1.0001) continue;
+        const k = i * nu + j; if (isNaN(vLo[k])) { vLo[k] = y0; vHi[k] = y1; nVoid++; } else { vLo[k] = Math.min(vLo[k], y0); vHi[k] = Math.max(vHi[k], y1); }
+      }
+    }
+  }
+  const voidAt = (u, v) => {   // 그 자리 빈 구간 [바닥, 지붕] (완공 모습일 때만)
+    if (!nVoid || !S.plan) return null;
+    const j = Math.round((u + half) / step), i = Math.round((v + hv) / step); if (j < 0 || i < 0 || j >= nu || i >= nv) return null;
+    const k = i * nu + j; return isNaN(vLo[k]) ? null : [vLo[k], vHi[k]];
+  };
   function soil(d) { const c0 = srgb(0.40, 0.31, 0.22), c1 = srgb(0.58, 0.49, 0.38), c2 = srgb(0.50, 0.47, 0.43), cc = new THREE.Color(); if (d < 3) cc.lerpColors(c0, c1, Math.max(0, d) / 3); else cc.lerpColors(c1, c2, smooth(3, 40, d)); return cc; }
   function buildCap() {
     const n = st.n0, P = [], Cc = [], off = (st.flip ? -1 : 1) * 0.03;
@@ -1741,20 +1765,28 @@ CUT = (() => {
       const K = Math.max(2, Math.ceil((t1 - t0) / step));
       for (let k = 0; k < K; k++) {
         const sa = t0 + (t1 - t0) * k / K, sb = t0 + (t1 - t0) * (k + 1) / K, a = p0.clone().addScaledVector(t, sa), b = p0.clone().addScaledVector(t, sb);
-        const ha = hAt(a.x, a.z), hb = hAt(b.x, b.z), dz = (ha + hb) / 2 - base;
-        const mid = (h, frac) => h - (h - base) * frac;
-        for (let r = 0; r < 4; r++) {   // 깊이 방향으로 4칸 (흙 색이 깊이에 따라 바뀌게)
-          const f0 = [0, 0.04, 0.25, 0.6][r], f1 = [0.04, 0.25, 0.6, 1][r];
-          const a0 = mid(ha, f0), a1 = mid(ha, f1), b0 = mid(hb, f0), b1 = mid(hb, f1);
-          push(a.x, a0, a.z, ha - a0); push(a.x, a1, a.z, ha - a1); push(b.x, b1, b.z, hb - b1);
-          push(a.x, a0, a.z, ha - a0); push(b.x, b1, b.z, hb - b1); push(b.x, b0, b.z, hb - b0);
+        const ha = hAt(a.x, a.z), hb = hAt(b.x, b.z);
+        const band = (ta, tb, ba, bb) => {   // 위 ta·tb ~ 아래 ba·bb 를 깊이 방향 4칸으로 (흙 색이 깊이에 따라 바뀌게)
+          if (ta - ba < 0.01 && tb - bb < 0.01) return;
+          for (let r = 0; r < 4; r++) {
+            const f0 = [0, 0.04, 0.25, 0.6][r], f1 = [0.04, 0.25, 0.6, 1][r];
+            const a0 = ta - (ta - ba) * f0, a1 = ta - (ta - ba) * f1, b0 = tb - (tb - bb) * f0, b1 = tb - (tb - bb) * f1;
+            push(a.x, a0, a.z, ha - a0); push(a.x, a1, a.z, ha - a1); push(b.x, b1, b.z, hb - b1);
+            push(a.x, a0, a.z, ha - a0); push(b.x, b1, b.z, hb - b1); push(b.x, b0, b.z, hb - b0);
+          }
+        };
+        const vd = voidAt((a.x + b.x) / 2, (a.z + b.z) / 2);
+        if (!vd) band(ha, hb, base, base);
+        else {   // 정거장 속은 비움: 지표~지붕 위, 바닥 아래~상자 바닥만 흙
+          band(ha, hb, Math.min(ha, vd[1]), Math.min(hb, vd[1]));
+          band(Math.min(ha, vd[0]), Math.min(hb, vd[0]), base, base);
         }
-        void dz;
       }
     } else if (Math.abs(n.y) > 0.98) {   // 수평 면: 그 높이보다 땅이 높은 칸
       const y = st.d / n.y, h = S.plan ? hPlan : hNow, s2 = 2;
       for (let i = 0; i < nv - s2; i += s2) for (let j = 0; j < nu - s2; j += s2) {
         const hc = h[(i + 1) * nu + j + 1]; if (!(hc > y)) continue;
+        const vd = voidAt(-half + (j + 1) * step, -hv + (i + 1) * step); if (vd && y > vd[0] && y < vd[1]) continue;   // 정거장 속은 비움
         const u0 = -half + j * step, u1 = u0 + s2 * step, v0 = -hv + i * step, v1 = v0 + s2 * step, dep = hc - y;
         push(u0, y, v0, dep); push(u1, y, v0, dep); push(u1, y, v1, dep); push(u0, y, v0, dep); push(u1, y, v1, dep); push(u0, y, v1, dep);
       }
