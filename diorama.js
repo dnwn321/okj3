@@ -2036,9 +2036,25 @@ function infoHtml() {
     <li>옆면 흙색은 깊이에 따라 칠한 표현이며 지층 조사 결과가 아닙니다.</li>
   </ul>
   <p class="warn">참고용 자료입니다. 설계도서·측량·현장 확인과 대조해 활용하세요. ${METRO ? meta.veh.name + " 형태" : "고속열차 형태"}의 단순 모형이며 실제 차량 치수·도색과 다를 수 있습니다.</p>
-  <p style="color:#5f5a52;font-size:11px">자료 만든 날 ${meta.built} · ${meta.tool || (meta.planSame ? "tools/diorama_build_okj.py" : "tools/diorama_build.py")}</p>`;
+  <p style="color:#5f5a52;font-size:11px">자료 만든 날 ${meta.built} · ${meta.tool || (meta.planSame ? "tools/diorama_build_okj.py" : "tools/diorama_build.py")}</p>
+  <p id="visit-n" class="num" style="color:#5f5a52;font-size:11px"></p>`;
 }
 $("info").innerHTML = infoHtml();
+
+// 방문자 수: 깃허브 게시본(*.github.io)에서 연 것만 셈. 같은 브라우저는 하루 1번 (2026-12-18부터)
+//   abacus.jasoncameron.dev (가입 없는 무료 숫자 세기, 오픈소스). 보내는 것은 현장 이름뿐이며 서비스 쪽에 접속 IP는 남음
+//   숫자 보기: https://abacus.jasoncameron.dev/get/dnwn321-diorama/v-<현장id>  (6개월 넘게 아무도 안 열면 숫자가 지워짐)
+(() => {
+  const API = "https://abacus.jasoncameron.dev", NS = "dnwn321-diorama", KEY = "v-" + SITE.replace(/[^A-Za-z0-9_.-]/g, "_");
+  const live = /\.github\.io$/.test(location.hostname), today = new Date().toLocaleDateString("sv"), lk = "dio-visit-" + SITE;
+  if (!live) return;   // 이 PC·배포판에서 연 것은 세지도 묻지도 않음
+  let hit = true; try { hit = localStorage.getItem(lk) !== today; } catch (e) { }
+  fetch(`${API}/${hit ? "hit" : "get"}/${NS}/${KEY}`).then(r => r.json()).then(j => {
+    if (typeof j.value !== "number") return;
+    if (hit) try { localStorage.setItem(lk, today); } catch (e) { }
+    const el = $("visit-n"); if (el) el.textContent = `방문 ${fmt(j.value, 0)}회 (2026-12-18부터, 같은 브라우저는 하루 1번만 셈)`;
+  }).catch(() => { });
+})();
 $("b-info").onclick = () => { const o = $("info").style.display === "block"; $("info").style.display = o ? "none" : "block"; $("b-info").classList.toggle("on", !o); };
 
 // ───────────────────────── 크기·눈금·나침반
