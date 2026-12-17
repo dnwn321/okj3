@@ -71,8 +71,11 @@ if (meta.drone && meta.drone.date) {
 }
 // 제목 칸이 길어지면 왼쪽 버튼 줄(#tog)·단면 패널(#cut)을 그만큼 내림
 const fitTog = () => {
-  const tog = $("tog"); tog.style.top = "";
-  const top = Math.max(parseFloat(getComputedStyle(tog).top), Math.round($("ttl").getBoundingClientRect().bottom + 8));
+  const tog = $("tog"), tm = $("time"); tog.style.top = ""; tm.style.top = "";
+  const tb = $("ttl").getBoundingClientRect(), r = tm.getBoundingClientRect();
+  let below = tb.bottom;
+  if (r.left < tb.right && r.top < tb.bottom) { tm.style.top = Math.round(tb.bottom + 6) + "px"; below = tb.bottom + 6 + r.height; }   // 좁은 화면: 계절·시각 막대가 제목 칸을 가리지 않게 내림
+  const top = Math.max(parseFloat(getComputedStyle(tog).top), Math.round(below + 8));
   tog.style.top = top + "px"; document.documentElement.style.setProperty("--togtop", top + "px");
 };
 fitTog(); addEventListener("resize", fitTog);
@@ -1585,11 +1588,13 @@ function setPlan(on) {
   tGeo.attributes.normal.array.set(on ? NRM.plan : NRM.now); tGeo.attributes.normal.needsUpdate = true;
   for (const m of structMeshes) m.visible = on;
   trackGrp.visible = on; train.visible = on;
+  if (CUTFILL) CUTFILL.mesh.visible = on && !S.under;
   buildWalls(h); layoutTrees();
   if (CUT) CUT.refresh();   // 자른 면 흙 높이도 바뀐 지형으로
 }
 function setUnder(on) {
   S.under = on; $("t-under").classList.toggle("on", on);
+  if (CUTFILL) CUTFILL.mesh.visible = S.plan && !on;
   tMat.transparent = on; tMat.opacity = on ? 0.32 : 1; tMat.depthWrite = !on; tMat.needsUpdate = true;
   wallMat.transparent = on; wallMat.opacity = on ? 0.35 : 1; wallMat.depthWrite = !on; wallMat.needsUpdate = true;
   // 지하 보기 중에는 나무를 숨기고 라이닝을 밝은 색으로 (나무가 지형 위를 덮어 라이닝이 안 보였음)
@@ -1899,6 +1904,50 @@ CUT = (() => {
   return { get on() { return st.on; }, plane, refresh: () => { if (st.on) apply(); } };
 })();
 
+// ───────────────────────── 토공 깎기·쌓기: 완공 지형과 현재 지형이 0.5 m 넘게 다른 칸을 색으로 (쌓기 황토색, 깎기 붉은 갈색)
+//   지형 메시를 같이 쓰고 반투명으로 얹음. 레이어에서 끄면 바닥 영상(드론·위성)만 보임. meta.cutfill이 true인 현장만 처음부터 켬
+const CUTFILL = (() => {
+  if (meta.planSame) return null;
+  const data = new Uint8Array(nu * nv * 4); let nF = 0, nC = 0;
+  for (let i = 0; i < nv; i++) for (let j = 0; j < nu; j++) {
+    const q = i * nu + j, d = hPlan[q] - hNow[q];
+    if (!Number.isFinite(d) || Math.abs(d) < 0.5) continue;
+    const r = (nv - 1 - i) * nu + j, c = d > 0 ? [222, 176, 58] : [196, 78, 46];   // uv v = 1 - i/(nv-1) → 텍스처 줄은 뒤집힘
+    data.set([c[0], c[1], c[2], Math.round(Math.min(0.6, 0.32 + Math.abs(d) / 30) * 255)], r * 4);
+    if (d > 0) nF++; else nC++;
+  }
+  if (!nF && !nC) return null;
+  const tex = new THREE.DataTexture(data, nu, nv); tex.colorSpace = THREE.SRGBColorSpace; tex.magFilter = THREE.LinearFilter; tex.needsUpdate = true;
+  const mat = new THREE.MeshLambertMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+  const mesh = new THREE.Mesh(tGeo, mat); mesh.name = "토공 깎기·쌓기"; mesh.renderOrder = 2; mesh.visible = S.plan && !S.under;
+  scene.add(mesh);
+  return { mesh, fillM2: nF * step * step, cutM2: nC * step * step };
+})();
+
+// ───────────────────────── 바닥 영상 바꿔 보기: 드론 정사영상 ↔ 브이월드 위성영상 (meta.drone 이 있는 현장만)
+const IMG = (() => {
+  if (!meta.drone) return null;
+  const b = document.createElement("button"); b.id = "t-img"; b.textContent = "브이월드 영상"; b.title = "바닥 영상을 드론 정사영상과 브이월드 위성영상 사이에서 바꿉니다";
+  $("tog").appendChild(b);
+  const st = { sat: false, drone: ortho, satTex: null };
+  const [y, m, d] = meta.drone.date.split("-");
+  const label = () => { const el = $("ttl-drone"); if (el) el.textContent = st.sat ? "브이월드 위성영상 (촬영일 미상)" : `드론 영상 ${y}.${m}.${d} 촬영`; };
+  b.onclick = async () => {
+    if (!st.sat && !st.satTex) {
+      b.disabled = true; b.textContent = "불러오는 중";
+      try {
+        st.satTex = await new THREE.TextureLoader().loadAsync(BASE + "ortho_sat.jpg" + VQ);
+        st.satTex.colorSpace = THREE.SRGBColorSpace; st.satTex.anisotropy = ortho.anisotropy;
+      } catch (e) { b.disabled = false; b.textContent = "브이월드 영상"; b.title = "브이월드 영상 파일을 못 불러왔습니다"; return; }
+      b.disabled = false;
+    }
+    st.sat = !st.sat;
+    tMat.map = st.sat ? st.satTex : st.drone; tMat.needsUpdate = true;
+    b.classList.toggle("on", st.sat); b.textContent = "브이월드 영상"; label();
+  };
+  return st;
+})();
+
 // ───────────────────────── 레이어: 구조물별·지형·건물·도로·물·선로를 켜고 끔
 //   다른 기능(완공 모습·지하 보기·열차 운행)이 정한 보이기는 그대로 두고, 레이어를 끄면 그 위에서 한 번 더 숨김
 const LAYER = (() => {
@@ -1913,6 +1962,7 @@ const LAYER = (() => {
   for (const [k, ms] of byName) { const sub = KIND_TXT[ms[0].userData.kind] || ms[0].userData.kind || ""; add("s:" + k, k, ms, k.includes(sub) || k.includes(ms[0].userData.kind) ? "" : sub); }
   add("track", "선로·열차", [trackGrp, train], "");
   add("terrain", "지형", [terrain], "");
+  if (CUTFILL) { add("cutfill", "토공 깎기·쌓기", [CUTFILL.mesh], ""); if (!meta.cutfill) on.cutfill = false; }
   add("water", "물", [water], "");
   add("bldg", "건물", [bldgMesh, vwMesh], "");
   add("road", "도로", [roadMesh], "");
@@ -1928,7 +1978,7 @@ const LAYER = (() => {
   $("tog").appendChild(btn);
   const box = document.createElement("div"); box.id = "lay"; box.className = "pn"; box.hidden = true;
   box.innerHTML = `<div class="row"><button data-a="1">모두 켜기</button><button data-a="0">모두 끄기</button></div>` +
-    rows.map(r => `<label><input type="checkbox" data-k="${r.key}" checked>${r.label}${r.sub ? `<small>${r.sub}</small>` : ""}</label>`).join("");
+    rows.map(r => `<label><input type="checkbox" data-k="${r.key}"${on[r.key] !== false ? " checked" : ""}>${r.label}${r.sub ? `<small>${r.sub}</small>` : ""}</label>`).join("");
   document.body.appendChild(box);
   const place = () => { const t = $("tog").getBoundingClientRect(); box.style.top = Math.round(t.bottom + 8) + "px"; };
   const set = (k, v) => { on[k] = v; const cb = box.querySelector(`input[data-k="${CSS.escape(k)}"]`); if (cb) cb.checked = v; };
