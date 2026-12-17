@@ -62,6 +62,20 @@ const { nu, nv, step, half, L } = meta, hv = L / 2, base = meta.base;
 const TRK = meta.track, NT = TRK.u.length;
 const staAt = v => meta.sta0 + (v + hv) / L * (meta.sta1 - meta.sta0);
 $("ttl-sub").textContent = `${staTxt(meta.sta0)} ~ ${staTxt(meta.sta1)} · ${fmt(L, 0)} × ${fmt(half * 2, 0)} m`;
+// 드론 정사영상을 입힌 현장: 제목 아래에 촬영일 (tools/diorama_drone_jj.py가 meta.drone에 적음)
+if (meta.drone && meta.drone.date) {
+  const d = document.createElement("div"); d.id = "ttl-drone"; d.className = "num";
+  const [y, m, dd] = meta.drone.date.split("-");
+  d.textContent = `드론 영상 ${y}.${m}.${dd} 촬영`; d.title = meta.drone.name || "";
+  $("ttl").appendChild(d);
+}
+// 제목 칸이 길어지면 왼쪽 버튼 줄(#tog)·단면 패널(#cut)을 그만큼 내림
+const fitTog = () => {
+  const tog = $("tog"); tog.style.top = "";
+  const top = Math.max(parseFloat(getComputedStyle(tog).top), Math.round($("ttl").getBoundingClientRect().bottom + 8));
+  tog.style.top = top + "px"; document.documentElement.style.setProperty("--togtop", top + "px");
+};
+fitTog(); addEventListener("resize", fitTog);
 document.title = `${meta.title} · ${staTxt(meta.sta0)}~${staTxt(meta.sta1)} 구간 모형`;
 
 // ───────────────────────── 장면
@@ -1695,7 +1709,7 @@ CUT = (() => {
 
   // 화면 요소 (index.html을 고치지 않고 여기서 만듦: 현장별 게시본 index가 달라도 같이 들어감)
   const css = document.createElement("style");
-  css.textContent = `#cut { left: calc(12px + var(--togw, 96px) + 8px); top: 78px; padding: 6px; width: 236px; display: flex; flex-direction: column; gap: 5px; }
+  css.textContent = `#cut { left: calc(12px + var(--togw, 96px) + 8px); top: var(--togtop, 78px); padding: 6px; width: 236px; display: flex; flex-direction: column; gap: 5px; }
   #cut[hidden] { display: none; } #cut .row { display: flex; gap: 2px; flex-wrap: wrap; align-items: center; } #cut input { width: 100%; accent-color: var(--acc); }
   #cut .val { flex: 1; font-weight: 600; } #cut .hint { color: var(--sub); font-size: 11.5px; line-height: 1.4; }`;
   document.head.appendChild(css);
