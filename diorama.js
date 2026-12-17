@@ -1644,7 +1644,7 @@ function pick(e) {
   mouse.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(mouse, camera);
   const objs = [...(S.plan ? structMeshes.filter(m => S.under || m.userData.kind !== "터널") : []), ...(S.under ? [] : [terrain, ...(bldgMesh ? [bldgMesh] : []), ...(roadMesh ? [roadMesh] : []), ...(vwMesh ? [vwMesh] : []), ...(LAND ? LAND.grp.children : []), ...(CARS3D ? CARS3D.grp.children : [])])];
-  const hs = ray.intersectObjects(objs, false);
+  const hs = ray.intersectObjects(objs.filter(o => { for (let q = o; q; q = q.parent) if (!q.visible) return false; return true; }), false);   // 레이어로 끈 것은 누르지 않음
   return CUT && CUT.on ? hs.find(h => CUT.plane.distanceToPoint(h.point) >= -0.05) : hs[0];   // 잘려 나간 쪽은 누르지 않음
 }
 canvas.addEventListener("click", e => {
@@ -1883,6 +1883,46 @@ CUT = (() => {
   // 손잡이 크기: 카메라 거리의 1.2 %
   (function tick() { if (handle.visible) handle.scale.setScalar(Math.max(0.6, camera.position.distanceTo(handle.position) * 0.012)); requestAnimationFrame(tick); })();
   return { get on() { return st.on; }, plane, refresh: () => { if (st.on) apply(); } };
+})();
+
+// ───────────────────────── 레이어: 구조물별·지형·건물·도로·물·선로를 켜고 끔
+//   다른 기능(완공 모습·지하 보기·열차 운행)이 정한 보이기는 그대로 두고, 레이어를 끄면 그 위에서 한 번 더 숨김
+const LAYER = (() => {
+  const on = {}, rows = [];
+  const hook = (o, key) => {   // o.visible 을 "기능이 정한 값 && 레이어 켬" 으로 바꿈
+    if (!o) return; let v = o.visible;
+    Object.defineProperty(o, "visible", { get: () => v && on[key] !== false, set: x => { v = x; }, configurable: true });
+  };
+  const add = (key, label, objs, sub) => { if (!objs.filter(Boolean).length) return; on[key] = true; for (const o of objs) hook(o, key); rows.push({ key, label, sub }); };
+  const byName = new Map();
+  for (const m of structMeshes) { const k = m.userData.name; if (!byName.has(k)) byName.set(k, []); byName.get(k).push(m); }
+  for (const [k, ms] of byName) { const sub = KIND_TXT[ms[0].userData.kind] || ms[0].userData.kind || ""; add("s:" + k, k, ms, k.includes(sub) || k.includes(ms[0].userData.kind) ? "" : sub); }
+  add("track", "선로·열차", [trackGrp, train], "");
+  add("terrain", "지형", [terrain], "");
+  add("water", "물", [water], "");
+  add("bldg", "건물", [bldgMesh, vwMesh], "");
+  add("road", "도로", [roadMesh], "");
+  add("land", "비닐하우스·담장·논두렁", [LAND && LAND.grp], "");
+
+  const css = document.createElement("style");
+  css.textContent = `#lay { left: 12px; padding: 6px 8px; width: 236px; max-height: 46vh; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+  #lay label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 2px 0; cursor: pointer; word-break: keep-all; }
+  #lay label small { color: var(--sub); font-size: 11px; margin-left: auto; white-space: nowrap; }
+  #lay .row { display: flex; gap: 4px; margin-bottom: 3px; } #lay .row button { flex: 1; }`;
+  document.head.appendChild(css);
+  const btn = document.createElement("button"); btn.id = "t-lay"; btn.textContent = "레이어"; btn.title = "구조물·지형·건물 등을 하나씩 켜고 끕니다";
+  $("tog").appendChild(btn);
+  const box = document.createElement("div"); box.id = "lay"; box.className = "pn"; box.hidden = true;
+  box.innerHTML = `<div class="row"><button data-a="1">모두 켜기</button><button data-a="0">모두 끄기</button></div>` +
+    rows.map(r => `<label><input type="checkbox" data-k="${r.key}" checked>${r.label}${r.sub ? `<small>${r.sub}</small>` : ""}</label>`).join("");
+  document.body.appendChild(box);
+  const place = () => { const t = $("tog").getBoundingClientRect(); box.style.top = Math.round(t.bottom + 8) + "px"; };
+  const set = (k, v) => { on[k] = v; const cb = box.querySelector(`input[data-k="${CSS.escape(k)}"]`); if (cb) cb.checked = v; };
+  box.addEventListener("change", e => { const k = e.target.dataset.k; if (k) set(k, e.target.checked); });
+  box.querySelectorAll("[data-a]").forEach(b => b.onclick = () => { for (const r of rows) set(r.key, b.dataset.a === "1"); });
+  btn.onclick = () => { box.hidden = !box.hidden; btn.classList.toggle("on", !box.hidden); if (!box.hidden) place(); };
+  addEventListener("resize", () => { if (!box.hidden) place(); });
+  return { on, rows };
 })();
 
 // 제작 기준
