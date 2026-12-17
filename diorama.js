@@ -1908,7 +1908,7 @@ const LAYER = (() => {
   css.textContent = `#lay { left: 12px; padding: 6px 8px; width: 236px; max-height: 46vh; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
   #lay label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 2px 0; cursor: pointer; word-break: keep-all; }
   #lay label small { color: var(--sub); font-size: 11px; margin-left: auto; white-space: nowrap; }
-  #lay .row { display: flex; gap: 4px; margin-bottom: 3px; } #lay .row button { flex: 1; }`;
+  #lay[hidden] { display: none; } #lay .row { display: flex; gap: 4px; margin-bottom: 3px; } #lay .row button { flex: 1; }`;
   document.head.appendChild(css);
   const btn = document.createElement("button"); btn.id = "t-lay"; btn.textContent = "레이어"; btn.title = "구조물·지형·건물 등을 하나씩 켜고 끕니다";
   $("tog").appendChild(btn);
