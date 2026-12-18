@@ -1986,6 +1986,7 @@ const LAYER = (() => {
   box.querySelectorAll("[data-a]").forEach(b => b.onclick = () => { for (const r of rows) set(r.key, b.dataset.a === "1"); });
   btn.onclick = () => { box.hidden = !box.hidden; btn.classList.toggle("on", !box.hidden); if (!box.hidden) place(); };
   addEventListener("resize", () => { if (!box.hidden) place(); });
+  if (meta.layOpen) requestAnimationFrame(() => btn.onclick());   // 현장 기본: 레이어 목록을 연 채로 시작 (진접)
   return { on, rows };
 })();
 
