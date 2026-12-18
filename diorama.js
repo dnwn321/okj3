@@ -2269,7 +2269,7 @@ function loop(now) {
 }
 
 ATM.attach(scene);
-setSeason(S.season);
+setSeason(Number.isInteger(meta.season) ? meta.season : S.season);   // 현장 기본 계절(meta.season 0 봄~3 겨울)이 있으면 그것, 없으면 오늘 날짜의 계절
 setPlan(true);
 if (meta.underDefault) setUnder(true);
 camera.position.set(1900 * ZK, midY + 1750 * ZK, 1650 * ZK); controls.target.set(0, midY, 0);
